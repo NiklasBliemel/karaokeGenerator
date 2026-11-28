@@ -8,3 +8,6 @@ __pycache__/
 # Lyrics bleiben lokal; nur der leere Ordner wird geteilt
 lyrics/*
 !lyrics/.gitkeep
+
+# Heruntergeladene Trennmodelle
+models/

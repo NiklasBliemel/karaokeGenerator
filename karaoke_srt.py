@@ -86,12 +86,37 @@ def load_audio(path: Path, sr: int, mono: bool):
 # --------------------------------------------------------------------------- #
 # 2. Gesang separieren
 # --------------------------------------------------------------------------- #
-def separate_vocals(audio: Path, workdir: Path, device: str) -> Path:
+ROFORMER_MODEL = "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
+
+
+def separate_vocals(audio: Path, workdir: Path, device: str, method: str) -> Path:
+    """Schreibt vocals.wav (Gesang) und instrumental.wav (Musik ohne Gesang)."""
     out = workdir / "vocals.wav"
-    if out.exists():
-        print("[2/4] Gesangsspur bereits vorhanden – Separation übersprungen")
+    if out.exists() and (workdir / "instrumental.wav").exists():
+        print("[2/4] Gesang/Instrumental bereits vorhanden – Separation übersprungen")
         return out
-    print("[2/4] Trenne Gesang mit Demucs (htdemucs) … (dauert 1–3 Min.)")
+    if method == "roformer":
+        _separate_roformer(audio, workdir)
+    else:
+        _separate_demucs(audio, workdir, device)
+    return out
+
+
+def _separate_roformer(audio: Path, workdir: Path) -> None:
+    """BS-RoFormer: deutlich sauberere Trennung als Demucs, braucht aber eine GPU,
+    um schnell zu sein (CPU: >10 Min. pro Song)."""
+    print("[2/4] Trenne Gesang mit BS-RoFormer …")
+    from audio_separator.separator import Separator
+
+    sep = Separator(output_dir=str(workdir), output_format="WAV",
+                    model_file_dir=str(BASE_DIR / "models"))
+    sep.load_model(ROFORMER_MODEL)
+    sep.separate(str(audio), custom_output_names={
+        "Vocals": "vocals", "Instrumental": "instrumental"})
+
+
+def _separate_demucs(audio: Path, workdir: Path, device: str) -> None:
+    print("[2/4] Trenne Gesang mit Demucs (htdemucs) …")
     import numpy as np
     import soundfile as sf
     import torch
@@ -100,7 +125,8 @@ def separate_vocals(audio: Path, workdir: Path, device: str) -> Path:
 
     model = get_model("htdemucs")
     model.eval()
-    wav = torch.from_numpy(load_audio(audio, model.samplerate, mono=False).copy())
+    mix = load_audio(audio, model.samplerate, mono=False)
+    wav = torch.from_numpy(mix.copy())
     ref = wav.mean(0)
     wav = (wav - ref.mean()) / (ref.std() + 1e-8)
     with torch.no_grad():
@@ -108,8 +134,12 @@ def separate_vocals(audio: Path, workdir: Path, device: str) -> Path:
                               overlap=0.25, progress=True)[0]
     sources = sources * (ref.std() + 1e-8) + ref.mean()
     vocals = sources[model.sources.index("vocals")].cpu().numpy()
-    sf.write(out, np.ascontiguousarray(vocals.T), model.samplerate)
-    return out
+    # Instrumental = Original − Gesang: alles, was nicht als Gesang erkannt
+    # wurde, bleibt erhalten (nichts von der Musik geht zusätzlich verloren).
+    instrumental = mix - vocals
+    sf.write(workdir / "vocals.wav", np.ascontiguousarray(vocals.T), model.samplerate)
+    sf.write(workdir / "instrumental.wav", np.ascontiguousarray(instrumental.T),
+             model.samplerate)
 
 
 # --------------------------------------------------------------------------- #
@@ -258,6 +288,9 @@ def main() -> None:
     p.add_argument("--strip-punct", action="store_true",
                    help="Satzzeichen aus den Wörtern entfernen (star, → star)")
     p.add_argument("--no-separate", action="store_true", help="Gesangstrennung überspringen")
+    p.add_argument("--separator", choices=["auto", "roformer", "demucs"], default="auto",
+                   help="Trennverfahren: roformer (beste Qualität, GPU empfohlen), "
+                        "demucs (schneller auf CPU). Standard auto: GPU → roformer, sonst demucs")
     p.add_argument("--device", default="auto",
                    help="auto / cpu / cuda (Standard: auto = NVIDIA-GPU falls vorhanden, sonst CPU)")
     p.add_argument("--reuse", action="store_true",
@@ -281,9 +314,12 @@ def main() -> None:
         print(f"Gerät: GPU ({torch.cuda.get_device_name(0)})")
     else:
         print(f"Gerät: {args.device}")
+    if args.separator == "auto":
+        args.separator = "roformer" if args.device == "cuda" else "demucs"
 
     audio = fetch_media(args.source, workdir)
-    vocals = audio if args.no_separate else separate_vocals(audio, workdir, args.device)
+    vocals = audio if args.no_separate else separate_vocals(
+        audio, workdir, args.device, args.separator)
     words = align(vocals, lines, args.model, args.language, args.device)
     out = args.output or workdir / f"{workdir.name}.srt"
     write_srt(words, out, args.marker, args.offset, args.fill_gaps, args.strip_punct)

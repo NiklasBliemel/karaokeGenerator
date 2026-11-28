@@ -5,7 +5,7 @@ Erzeugt aus einem YouTube-Link und einer Lyrics-Datei eine **wortgenaue SRT-Unte
 ## Funktionsweise
 
 1. **yt-dlp** lädt das Video als MP4 (H.264 – läuft problemlos in DaVinci Resolve)
-2. **Demucs** trennt den Gesang vom Instrumental
+2. **BS-RoFormer** (mit NVIDIA-GPU) bzw. **Demucs** (ohne GPU) trennt Gesang und Instrumental
 3. **stable-ts / Whisper** legt die Lyrics per *Forced Alignment* an die Gesangsspur an – der Text wird also nicht transkribiert, sondern nur zeitlich eingeordnet
 4. Ausgabe als SRT
 
@@ -59,7 +59,9 @@ Ergebnis in `work/songname/` (bei erneutem Lauf `songname_v2`, `_v3`, …):
 |---|---|
 | `songname.mp4` | Originalvideo |
 | `songname.srt` | wortgenaue Untertitel |
-| `audio.wav` / `vocals.wav` | Audio und abgetrennter Gesang |
+| `audio.wav` | Original-Audio (mit Gesang) |
+| `instrumental.wav` | Musik ohne Gesang – fürs Karaoke-Video |
+| `vocals.wav` | abgetrennter Gesang (wird fürs Timing verwendet) |
 
 ### Optionen
 
@@ -72,9 +74,19 @@ Ergebnis in `work/songname/` (bei erneutem Lauf `songname_v2`, `_v3`, …):
 | `-m large-v3` | genaueres, langsameres Whisper-Modell (Standard: `medium`) |
 | `--marker "¶"` | anderer Zeilenende-Marker statt `?` |
 | `--device cpu` | GPU nicht nutzen (Standard: automatisch) |
+| `--separator roformer` / `demucs` | Trennverfahren erzwingen (Standard: GPU → roformer, sonst demucs) |
 | `--no-separate` | Gesangstrennung überspringen |
 
 Alle Optionen: `uv run karaoke_srt.py --help`
+
+### Gesangstrennung
+
+| Verfahren | Qualität | Dauer pro Song |
+|---|---|---|
+| `roformer` (BS-RoFormer) | sehr gut, Musik bleibt weitgehend erhalten | GPU: ca. 30–60 s · Mac/CPU: ca. 10 min |
+| `demucs` (htdemucs) | gut, etwas mehr Artefakte | CPU: ca. 1–2 min |
+
+Beim ersten RoFormer-Lauf wird das Modell (ca. 640 MB) in `models/` geladen.
 
 ### NVIDIA-GPU
 
