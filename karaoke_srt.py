@@ -258,7 +258,8 @@ def main() -> None:
     p.add_argument("--strip-punct", action="store_true",
                    help="Satzzeichen aus den Wörtern entfernen (star, → star)")
     p.add_argument("--no-separate", action="store_true", help="Gesangstrennung überspringen")
-    p.add_argument("--device", default="cpu", help="cpu / cuda / mps (Standard: cpu)")
+    p.add_argument("--device", default="auto",
+                   help="auto / cpu / cuda (Standard: auto = NVIDIA-GPU falls vorhanden, sonst CPU)")
     p.add_argument("--reuse", action="store_true",
                    help="Neuesten vorhandenen Ordner wiederverwenden statt _vN anzulegen "
                         "(überspringt Download + Trennung, z.B. für neuen --offset)")
@@ -271,6 +272,15 @@ def main() -> None:
     workdir = pick_workdir(args.workdir, lyrics.stem, args.reuse)
     workdir.mkdir(parents=True, exist_ok=True)
     print(f"Ordner: {workdir}")
+
+    if args.device == "auto":
+        import torch
+        args.device = "cuda" if torch.cuda.is_available() else "cpu"
+    if args.device == "cuda":
+        import torch
+        print(f"Gerät: GPU ({torch.cuda.get_device_name(0)})")
+    else:
+        print(f"Gerät: {args.device}")
 
     audio = fetch_media(args.source, workdir)
     vocals = audio if args.no_separate else separate_vocals(audio, workdir, args.device)

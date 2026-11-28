@@ -71,18 +71,13 @@ Ergebnis in `work/songname/` (bei erneutem Lauf `songname_v2`, `_v3`, …):
 | `--strip-punct` | Satzzeichen entfernen (`Krieg!?` → `Krieg?`) |
 | `-m large-v3` | genaueres, langsameres Whisper-Modell (Standard: `medium`) |
 | `--marker "¶"` | anderer Zeilenende-Marker statt `?` |
-| `--device cuda` | NVIDIA-GPU nutzen (siehe unten) |
+| `--device cpu` | GPU nicht nutzen (Standard: automatisch) |
 | `--no-separate` | Gesangstrennung überspringen |
 
 Alle Optionen: `uv run karaoke_srt.py --help`
 
-### NVIDIA-GPU unter Windows (optional)
+### NVIDIA-GPU
 
-Standardmäßig läuft alles auf der CPU (ein Song dauert dann einige Minuten). Mit einer NVIDIA-Grafikkarte geht es deutlich schneller, wenn die CUDA-Version von PyTorch installiert wird:
+Unter Windows installiert `uv sync` automatisch PyTorch mit CUDA-Unterstützung. Das Programm erkennt eine NVIDIA-Grafikkarte selbst und nutzt sie (Ausgabe: `Gerät: GPU (…)`); ohne GPU läuft es auf der CPU. Erzwingen lässt sich das mit `--device cpu` bzw. `--device cuda`.
 
-```powershell
-uv pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128 --reinstall
-uv run --no-sync karaoke_srt.py "https://youtu.be/VIDEO_ID" songname -l de --device cuda
-```
-
-(`--no-sync` verhindert, dass uv wieder die CPU-Version installiert.)
+Voraussetzung ist ein aktueller NVIDIA-Treiber (über GeForce Experience bzw. die NVIDIA App aktualisieren).
