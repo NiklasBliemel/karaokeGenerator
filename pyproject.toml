@@ -1,0 +1,18 @@
+[project]
+name = "karaoke-generator"
+version = "0.1.0"
+description = "Wortgenaue Karaoke-SRT aus YouTube-Link + Lyrics"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "yt-dlp",
+    "stable-ts",
+    "demucs",
+    "soundfile",
+    "numpy",
+    "torch>=2.5",
+    "torchaudio>=2.5",
+]
+
+[tool.uv]
+# Intel-Macs bekommen von PyTorch nur noch torch<=2.2 – nicht unterstützt
+environments = ["sys_platform != 'darwin' or platform_machine == 'arm64'"]

@@ -1,0 +1,10 @@
+# Lokale Arbeitsdaten – nie ins Repo
+work/
+.venv/
+__pycache__/
+*.srt
+.DS_Store
+
+# Lyrics bleiben lokal; nur der leere Ordner wird geteilt
+lyrics/*
+!lyrics/.gitkeep
