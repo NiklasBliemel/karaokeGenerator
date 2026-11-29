@@ -189,38 +189,81 @@ class Word:
     stanza: int = 0     # Nummer der Strophe (durch Leerzeilen getrennt)
 
 
-def align(vocals: Path, lines: list[list[str]], stanzas: list[int], model_name: str,
-          language: str | None, device: str) -> list[Word]:
-    print(f"[3/5] Forced Alignment mit stable-ts / Whisper '{model_name}' …")
-    import stable_whisper
+COLLAPSED = 0.03        # s: so kurze Wörter hat stable-ts nicht wirklich gefunden
 
-    text = "\n".join(" ".join(l) for l in lines)
-    model = stable_whisper.load_model(model_name, device=device)
-    audio = load_audio(vocals, 16000, mono=True)
-    result = model.align(audio, text, language=language, original_split=True)
 
-    # Aligned words → Zeichenpositionen, dann zurück auf die Original-Wörter
-    # abbilden. So ist egal, wie stable-ts Wörter intern zerlegt hat.
+def _word_times(result, tokens: list[str]) -> list[tuple[float, float]]:
+    """stable-ts-Wörter → Zeichenpositionen → (Start, Ende) je Original-Wort.
+    So ist egal, wie stable-ts Wörter intern zerlegt hat."""
     char_times: list[tuple[float, float]] = []
     for seg in result.segments:
         for w in seg.words:
             chars = re.sub(r"\s+", "", w.word)
             char_times.extend([(w.start, w.end)] * len(chars))
-
-    expected = sum(len(w) for l in lines for w in l)
+    expected = sum(len(t) for t in tokens)
     if len(char_times) != expected:
         print(f"  Warnung: Zeichenanzahl weicht ab ({len(char_times)} vs. "
               f"{expected}); Timing kann am Ende ungenau sein.", file=sys.stderr)
+    times, pos, last = [], 0, (0.0, 0.0)
+    for tok in tokens:
+        span = char_times[pos:pos + len(tok)] or [last]
+        pos += len(tok)
+        times.append((span[0][0], span[-1][1]))
+        last = (span[-1][1], span[-1][1])
+    return times
+
+
+def _realign_collapsed(model, audio, sr: int, tokens: list[str],
+                       times: list[tuple[float, float]], language) -> int:
+    """Whisper schiebt manchmal mehrere Wörter auf denselben Zeitpunkt (typisch:
+    eine wiederholte letzte Zeile). Solche Stellen werden nur auf dem Audio
+    dahinter noch einmal ausgerichtet – zusammen mit dem Folgewort, das dann
+    meist die Zeit der ganzen Gruppe abbekommen hat."""
+    fixed, i, n = 0, 0, len(tokens)
+    while i < n:
+        j = i
+        while j < n and times[j][1] - times[j][0] < COLLAPSED:
+            j += 1
+        if j - i < 2:
+            i = max(j, i + 1)
+            continue
+        group_end = min(n, j + 1)               # + Folgewort
+        t0 = times[i][0]
+        t1 = times[group_end][0] if group_end < n else len(audio) / sr
+        if t1 - t0 >= 0.5:
+            res = model.align(audio[int(t0 * sr):int(t1 * sr)],
+                              " ".join(tokens[i:group_end]), language=language)
+            new = _word_times(res, tokens[i:group_end])
+            still = sum(e - s < COLLAPSED for s, e in new)
+            if still < j - i:
+                times[i:group_end] = [(s + t0, e + t0) for s, e in new]
+                fixed += j - i - still
+        i = group_end
+    return fixed
+
+
+def align(vocals: Path, lines: list[list[str]], stanzas: list[int], model_name: str,
+          language: str | None, device: str) -> list[Word]:
+    print(f"[3/5] Forced Alignment mit stable-ts / Whisper '{model_name}' …")
+    import stable_whisper
+
+    sr = 16000
+    text = "\n".join(" ".join(l) for l in lines)
+    model = stable_whisper.load_model(model_name, device=device)
+    audio = load_audio(vocals, sr, mono=True)
+    result = model.align(audio, text, language=language, original_split=True)
+
+    tokens = [tok for line in lines for tok in line]
+    times = _word_times(result, tokens)
+    fixed = _realign_collapsed(model, audio, sr, tokens, times, language)
+    if fixed:
+        print(f"  {fixed} zusammengefallene Wörter neu ausgerichtet")
 
     words: list[Word] = []
-    pos = 0
-    last = (0.0, 0.0)
+    it = iter(times)
     for line, stanza in zip(lines, stanzas):
         for i, tok in enumerate(line):
-            span = char_times[pos:pos + len(tok)] or [last]
-            pos += len(tok)
-            start, end = span[0][0], span[-1][1]
-            last = (end, end)
+            start, end = next(it)
             words.append(Word(tok, start, max(end, start + 0.05),
                               line_end=(i == len(line) - 1), stanza=stanza))
     return words
@@ -268,6 +311,17 @@ def _silent_gap(a: Word, b: Word, quiet) -> float:
     """Länge der Pause zwischen a und b, falls dort (fast) nicht gesungen wird."""
     gap = quiet[int(a.end / FRAME):min(len(quiet), int(b.start / FRAME))]
     return b.start - a.end if gap.size and gap.mean() >= 0.8 else 0.0
+
+
+def _longest_run(voiced):
+    """Längstes zusammenhängendes Gesangsstück (Lücken < SILENCE_MIN zählen mit)."""
+    import numpy as np
+
+    if not len(voiced):
+        return voiced
+    runs = np.split(voiced, np.flatnonzero(np.diff(voiced) > SILENCE_MIN / FRAME) + 1)
+    run = max(runs, key=lambda r: r[-1] - r[0])
+    return voiced[(voiced >= run[0]) & (voiced <= run[-1])]
 
 
 def _spread(group: list[Word], voiced) -> None:
@@ -330,11 +384,12 @@ def _fix_stanza_borders(words: list[Word], quiet) -> int:
 
 
 def _rejoin_line_words(words: list[Word], quiet) -> int:
-    """Zwei Nachbarwörter derselben Zeile, zwischen denen eine lange stumme
-    Pause liegt und von denen eins zusammengequetscht ist: Whisper hat das
-    gequetschte Wort an den falschen Gesang geklebt (typisch: letztes Wort
-    der Zeile sitzt auf dem ersten Wort der nächsten Zeile). Beide Wörter
-    werden auf den Gesang des intakten Worts verteilt."""
+    """Zwei Nachbarwörter derselben Zeile mit einer langen Lücke dazwischen,
+    von denen eins zusammengequetscht ist: Whisper hat das gequetschte Wort an
+    den falschen Gesang geklebt (typisch: letztes Wort der Zeile sitzt auf dem
+    ersten Wort der nächsten Zeile).
+      - Lücke stumm: beide Wörter teilen sich den Gesang des intakten Worts.
+      - In der Lücke wird gesungen: das ist der Gesang des gequetschten Worts."""
     import numpy as np
 
     n = len(quiet)
@@ -344,7 +399,16 @@ def _rejoin_line_words(words: list[Word], quiet) -> int:
         if a.line_end:                      # Pause zwischen Zeilen ist normal
             continue
         gap = quiet[int(a.end / FRAME):min(n, int(b.start / FRAME))]
-        if b.start - a.end < REJOIN_GAP or gap.size == 0 or gap.mean() < 0.8:
+        if b.start - a.end < REJOIN_GAP or gap.size == 0:
+            continue
+        a_sq, b_sq = a.end - a.start < SQUASHED, b.end - b.start < SQUASHED
+        if gap.mean() <= 0.5 and a_sq != b_sq:
+            voiced = _longest_run(np.flatnonzero(~gap) + int(a.end / FRAME))
+            if len(voiced) >= round(MIN_WORD / FRAME):
+                _spread([b if b_sq else a], voiced)
+                fixed += 1
+            continue
+        if gap.mean() < 0.8:
             continue
         if b.end - b.start < SQUASHED <= a.end - a.start:
             host = a
