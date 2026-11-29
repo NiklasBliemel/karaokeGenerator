@@ -109,7 +109,9 @@ class Style:
 
 FONT_EXTS = (".ttf", ".otf", ".ttc")
 FALLBACK_FONTS = ("Arial Black", "Arial Bold", "Helvetica",          # Windows / macOS
-                  "Ubuntu Bold", "DejaVu Sans Bold", "Liberation Sans Bold",  # Linux
+                  # Linux (Ubuntu Bold ist dort inzwischen eine variable Schrift,
+                  # die ohne Achsen-Einstellung nur Regular liefert)
+                  "DejaVu Sans Bold", "Liberation Sans Bold",
                   "Arial", "DejaVu Sans")
 
 

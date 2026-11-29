@@ -82,7 +82,8 @@ def load_audio(path: Path, sr: int, mono: bool):
          "-ac", str(ch), "-ar", str(sr), "-"],
         check=True, capture_output=True,
     ).stdout
-    data = np.frombuffer(raw, dtype=np.float32)
+    # bytearray → beschreibbares Array (PyTorch warnt sonst bei read-only Daten)
+    data = np.frombuffer(bytearray(raw), dtype=np.float32)
     return data if mono else data.reshape(-1, 2).T  # (channels, samples)
 
 
@@ -102,6 +103,12 @@ def separate_vocals(audio: Path, workdir: Path, device: str, method: str) -> Pat
         _separate_roformer(audio, workdir)
     else:
         _separate_demucs(audio, workdir, device)
+    # Trennmodell vor dem Laden von Whisper aus RAM/VRAM entfernen
+    import gc
+    import torch
+    gc.collect()
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
     return out
 
 

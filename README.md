@@ -49,7 +49,7 @@ cd karaokeGenerator
 uv sync
 ```
 
-Unter Linux bringt PyTorch die CUDA-Bibliotheken direkt mit (Download ca. 3–4 GB). Eine NVIDIA-Grafikkarte wird automatisch genutzt, sofern der Treiber installiert ist (`sudo ubuntu-drivers install`, danach neu starten); ohne GPU läuft alles auf der CPU.
+Unter Linux bringt PyTorch die CUDA-Bibliotheken direkt mit (Download ca. 3–4 GB). Eine NVIDIA-Grafikkarte wird automatisch genutzt, sofern der Treiber installiert ist (`sudo ubuntu-drivers install`, danach neu starten); ohne GPU läuft alles auf der CPU. Mit GPU braucht ein Lauf ca. 6 GB freien Arbeitsspeicher und 4,5 GB Grafikspeicher, ohne GPU etwas mehr RAM – andere speicherhungrige Programme (z.B. Docker-Container) vorher beenden.
 
 Ausgelegt für PCs mit Intel/AMD-Prozessor (x86_64). Auf ARM-Linux (z.B. Raspberry Pi) müssen einige Pakete selbst kompiliert werden – dafür vorher `sudo apt install build-essential rustc cargo`.
 
@@ -112,7 +112,14 @@ Alle Optionen: `uv run karaoke_srt.py --help`
 
 `content/content.json` legt das Aussehen fest.
 
-**Schrift:** Standard ist **Anton** (kostenlos: [fonts.google.com/specimen/Anton](https://fonts.google.com/specimen/Anton)). Eine Schrift wird gefunden, wenn sie auf dem Rechner installiert ist oder ihre `.ttf`/`.otf`-Datei in `content/` liegt. Schriftdateien in `content/` bleiben lokal und werden nicht mit GitHub geteilt. Fehlt die Schrift, wird Arial Black verwendet, unter Linux Ubuntu Bold bzw. DejaVu Sans Bold (Hinweis in der Ausgabe).
+**Schrift:** Standard ist **Anton** (kostenlos: [fonts.google.com/specimen/Anton](https://fonts.google.com/specimen/Anton)). Eine Schrift wird gefunden, wenn sie auf dem Rechner installiert ist oder ihre `.ttf`/`.otf`-Datei in `content/` liegt. Schriftdateien in `content/` bleiben lokal und werden nicht mit GitHub geteilt. Fehlt die Schrift, wird Arial Black verwendet, unter Linux DejaVu Sans Bold (Hinweis in der Ausgabe).
+
+Anton unter Linux für den eigenen Benutzer installieren:
+
+```bash
+mkdir -p ~/.local/share/fonts
+curl -L -o ~/.local/share/fonts/Anton-Regular.ttf https://github.com/google/fonts/raw/main/ofl/anton/Anton-Regular.ttf
+```
 
 ```json
 {
@@ -143,7 +150,7 @@ Nur den Stil ändern, ohne neu zu trennen: gleichen Befehl mit `--reuse` (dauert
 
 | Verfahren | Qualität | Dauer pro Song |
 |---|---|---|
-| `roformer` (BS-RoFormer) | sehr gut, Musik bleibt weitgehend erhalten | GPU: ca. 30–60 s · Mac/CPU: ca. 10 min |
+| `roformer` (BS-RoFormer) | sehr gut, Musik bleibt weitgehend erhalten | GPU: ca. 1–2 min (RTX 2070 Super: 1:50 für 2:10 Musik) · Mac/CPU: ca. 10 min |
 | `demucs` (htdemucs) | gut, etwas mehr Artefakte | CPU: ca. 1–2 min |
 
 Beim ersten RoFormer-Lauf wird das Modell (ca. 640 MB) in `models/` geladen.

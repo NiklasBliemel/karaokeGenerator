@@ -4,7 +4,8 @@ version = "0.1.0"
 description = "Wortgenaue Karaoke-SRT aus YouTube-Link + Lyrics"
 requires-python = ">=3.11,<3.13"
 dependencies = [
-    "yt-dlp",
+    # deno: JavaScript-Runtime, ohne die YouTube nicht alle Formate liefert
+    "yt-dlp[default,deno]",
     "stable-ts",
     "demucs",
     "soundfile",
