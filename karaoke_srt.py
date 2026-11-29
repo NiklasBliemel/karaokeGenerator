@@ -247,9 +247,11 @@ def fit_to_vocals(words: list[Word], vocals: Path) -> tuple[int, int, int]:
     db = 20 * np.log10(np.sqrt((frames ** 2).mean(1)) + 1e-9)
     quiet = db < np.percentile(db, 95) - SILENCE_DB
 
-    rejoined = _rejoin_line_words(words, quiet)
     trimmed = {id(w) for w in _trim_ends(words, quiet)}
     moved = _move_silent_words(words, quiet)
+    # erst nach dem Verschieben: vorher liegt das Nachbarwort oft selbst noch
+    # in der Pause, sodass die Lücke zum abgerutschten Wort nicht sichtbar ist
+    rejoined = _rejoin_line_words(words, quiet)
     trimmed |= {id(w) for w in _trim_ends(words, quiet)}
     return rejoined, moved, len(trimmed)
 
