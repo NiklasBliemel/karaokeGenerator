@@ -108,7 +108,9 @@ class Style:
 
 
 FONT_EXTS = (".ttf", ".otf", ".ttc")
-FALLBACK_FONTS = ("Arial Black", "Arial Bold", "Helvetica", "DejaVu Sans Bold", "Arial")
+FALLBACK_FONTS = ("Arial Black", "Arial Bold", "Helvetica",          # Windows / macOS
+                  "Ubuntu Bold", "DejaVu Sans Bold", "Liberation Sans Bold",  # Linux
+                  "Arial", "DejaVu Sans")
 
 
 def _font_dirs(content_dir: Path) -> list[Path]:

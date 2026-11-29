@@ -21,6 +21,10 @@ dependencies = [
 [tool.uv]
 # Intel-Macs bekommen von PyTorch nur noch torch<=2.2 – nicht unterstützt
 environments = ["sys_platform != 'darwin' or platform_machine == 'arm64'"]
+# diffq (von demucs/audio-separator) wird nur für quantisierte Modelle gebraucht,
+# die wir nicht nutzen – es hat keine Pakete für Python 3.12 und bräuchte sonst
+# einen C-Compiler (Ubuntu/Windows).
+override-dependencies = ["diffq ; sys_platform == 'never'"]
 
 # Windows: PyTorch mit CUDA (NVIDIA-GPU) statt der reinen CPU-Version von PyPI.
 # cu126 unterstützt alle GPUs ab GTX 900 / RTX 20xx und ältere Treiber.

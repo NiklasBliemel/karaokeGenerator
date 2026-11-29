@@ -34,6 +34,25 @@ uv sync
 
 `uv sync` installiert automatisch die passende Python-Version und alle Bibliotheken (ca. 1–2 GB, einmalig).
 
+### Ubuntu / Linux
+
+```bash
+sudo apt update && sudo apt install -y ffmpeg git curl
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Danach das Terminal **neu öffnen** (damit `uv` gefunden wird). Dann:
+
+```bash
+git clone https://github.com/NiklasBliemel/karaokeGenerator.git
+cd karaokeGenerator
+uv sync
+```
+
+Unter Linux bringt PyTorch die CUDA-Bibliotheken direkt mit (Download ca. 3–4 GB). Eine NVIDIA-Grafikkarte wird automatisch genutzt, sofern der Treiber installiert ist (`sudo ubuntu-drivers install`, danach neu starten); ohne GPU läuft alles auf der CPU.
+
+Getestet für PCs mit Intel/AMD-Prozessor (x86_64). Auf ARM-Linux (z.B. Raspberry Pi) müssen einige Pakete selbst kompiliert werden – dafür vorher `sudo apt install build-essential rustc cargo`.
+
 ### macOS
 
 ```bash
@@ -93,7 +112,7 @@ Alle Optionen: `uv run karaoke_srt.py --help`
 
 `content/content.json` legt das Aussehen fest.
 
-**Schrift:** Standard ist **Anton** (kostenlos: [fonts.google.com/specimen/Anton](https://fonts.google.com/specimen/Anton)). Eine Schrift wird gefunden, wenn sie auf dem Rechner installiert ist oder ihre `.ttf`/`.otf`-Datei in `content/` liegt. Schriftdateien in `content/` bleiben lokal und werden nicht mit GitHub geteilt. Fehlt die Schrift, wird Arial Black verwendet (Hinweis in der Ausgabe).
+**Schrift:** Standard ist **Anton** (kostenlos: [fonts.google.com/specimen/Anton](https://fonts.google.com/specimen/Anton)). Eine Schrift wird gefunden, wenn sie auf dem Rechner installiert ist oder ihre `.ttf`/`.otf`-Datei in `content/` liegt. Schriftdateien in `content/` bleiben lokal und werden nicht mit GitHub geteilt. Fehlt die Schrift, wird Arial Black verwendet, unter Linux Ubuntu Bold bzw. DejaVu Sans Bold (Hinweis in der Ausgabe).
 
 ```json
 {
