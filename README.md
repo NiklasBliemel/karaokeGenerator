@@ -1,14 +1,14 @@
 # Karaoke Generator
 
-Erzeugt aus einem YouTube-Link und einer Lyrics-Datei eine **wortgenaue SRT-Untertiteldatei** für Karaoke-Videos – ein Untertitel-Eintrag pro Wort, am Ende jeder Zeile wird ein `?` angehängt (Marker für die Weiterverarbeitung im Schnittprogramm).
+Erzeugt aus einem YouTube-Link (oder einer Video-/Audiodatei) und einer Lyrics-Datei ein **fertiges Karaoke-Video** – abgedunkeltes Originalvideo, Instrumental als Ton, Text färbt sich im Gesangstempo ein. Zusätzlich entsteht eine **wortgenaue SRT-Datei** (ein Eintrag pro Wort, `?` am Zeilenende).
 
 ## Funktionsweise
 
-1. **yt-dlp** lädt das Video als MP4 (H.264 – läuft problemlos in DaVinci Resolve)
+1. **yt-dlp** lädt das Video (oder eine lokale Datei wird verwendet)
 2. **BS-RoFormer** (mit NVIDIA-GPU) bzw. **Demucs** (ohne GPU) trennt Gesang und Instrumental
 3. **stable-ts / Whisper** legt die Lyrics per *Forced Alignment* an die Gesangsspur an – der Text wird also nicht transkribiert, sondern nur zeitlich eingeordnet
 4. Ausgabe als SRT
-5. **Karaoke-Overlay**: transparentes Video mit dem Karaoke-Text (Stil aus `content/content.json`)
+5. **Karaoke-Video**: ffmpeg dunkelt das Video ab und legt den Karaoke-Text darüber (Stil aus `content/content.json`). Kodiert wird mit der Grafikkarte, wenn möglich (NVIDIA NVENC bzw. Apple VideoToolbox), sonst mit x264.
 
 Alles läuft lokal und kostenlos.
 
@@ -46,10 +46,16 @@ uv sync
 ## Benutzung
 
 1. Lyrics als `.txt` (UTF-8) in den Ordner `lyrics/` legen (bleibt lokal, wird nicht mit GitHub geteilt) – **eine Zeile pro Vers**. Leerzeilen und Abschnittsmarker wie `[Refrain]` werden ignoriert. Wiederholte Refrains müssen auch im Text wiederholt stehen.
-2. Im Projektordner ausführen (Link immer in Anführungszeichen):
+2. Im Projektordner ausführen (Link bzw. Pfad immer in Anführungszeichen):
 
 ```
 uv run karaoke_srt.py "https://youtu.be/VIDEO_ID" songname -l de
+```
+
+Statt eines YouTube-Links geht auch eine Datei – ein Video (`.mp4`, `.mov`, `.mkv`, …) oder nur Audio (`.mp3`, `.wav`, …; dann mit schwarzem Hintergrund):
+
+```
+uv run karaoke_srt.py "C:\Videos\song.mp4" songname -l de
 ```
 
 `songname` ist der Dateiname aus `lyrics/` (mit oder ohne `.txt`); ein vollständiger Pfad geht auch.
@@ -58,19 +64,19 @@ Ergebnis in `work/songname/` (bei erneutem Lauf `songname_v2`, `_v3`, …):
 
 | Datei | Inhalt |
 |---|---|
-| `songname.mp4` | Originalvideo |
+| `karaoke_video.mp4` | fertiges Karaoke-Video (H.264, ca. 15–30 MB pro Song) |
 | `songname.srt` | wortgenaue Untertitel |
-| `audio.wav` | Original-Audio (mit Gesang) |
-| `instrumental.wav` | Musik ohne Gesang – fürs Karaoke-Video |
-| `vocals.wav` | abgetrennter Gesang (wird fürs Timing verwendet) |
-| `karaoke_overlay.mov` | Karaoke-Text mit transparentem Hintergrund (ProRes 4444, ca. 6 MB/s) – in Resolve auf eine Spur über das Video legen |
+| `instrumental.wav` | Musik ohne Gesang |
+| `vocals.wav` | abgetrennter Gesang |
+
+Download und Original-Audio sind nur Zwischenschritte und werden am Ende gelöscht.
 
 ### Optionen
 
 | Option | Wirkung |
 |---|---|
 | `-l de` | Sprache (weglassen = automatisch) |
-| `--reuse` | neuesten Ordner wiederverwenden (kein Download/Trennung, SRT in Sekunden neu) |
+| `--reuse` | neuesten Ordner wiederverwenden: Trennung wird übersprungen, SRT und Video werden neu erzeugt (z.B. nach Stiländerung) |
 | `--offset 0.2` | alle Zeiten um 0,2 s verschieben (negativ = früher) |
 | `--strip-punct` | Satzzeichen entfernen (`Krieg!?` → `Krieg?`) |
 | `-m large-v3` | genaueres, langsameres Whisper-Modell (Standard: `medium`) |
@@ -78,12 +84,12 @@ Ergebnis in `work/songname/` (bei erneutem Lauf `songname_v2`, `_v3`, …):
 | `--device cpu` | GPU nicht nutzen (Standard: automatisch) |
 | `--separator roformer` / `demucs` | Trennverfahren erzwingen (Standard: GPU → roformer, sonst demucs) |
 | `--no-separate` | Gesangstrennung überspringen |
-| `--no-overlay` | kein `karaoke_overlay.mov` rendern |
+| `--no-video` | kein `karaoke_video.mp4` rendern |
 | `--style datei.json` | andere Stil-Datei verwenden |
 
 Alle Optionen: `uv run karaoke_srt.py --help`
 
-### Karaoke-Overlay gestalten
+### Karaoke-Video gestalten
 
 `content/content.json` legt das Aussehen fest.
 
@@ -101,7 +107,9 @@ Alle Optionen: `uv run karaoke_srt.py --help`
     "font": "Anton",                // Schriftname: installierte Schrift oder Datei in content/
     "size": "default",             // Schriftgröße in px bei 1080p, "default" = 72
     "position": { "x": "50", "y1": "30", "y2": "20" },  // % von links / von unten
-    "max_line_num": 2       // gleichzeitig sichtbare Zeilen
+    "max_line_num": 2,              // gleichzeitig sichtbare Zeilen
+    "video_brightness": 0.5,        // Helligkeit des Videos: 1 = unverändert, 0 = schwarz
+    "audio": "instrumental"         // Tonspur: "instrumental" oder "original"
 }
 ```
 
@@ -110,7 +118,7 @@ Alle Optionen: `uv run karaoke_srt.py --help`
 - Vor Pausen ab 5 s zeigen drei Punkte den Einsatz an (3-2-1).
 - Zu lange Zeilen werden automatisch verkleinert.
 
-Nur den Stil ändern, ohne neu zu trennen: `--reuse` (dauert ca. 2 Minuten).
+Nur den Stil ändern, ohne neu zu trennen: gleichen Befehl mit `--reuse` (dauert ca. 1 Minute).
 
 ### Gesangstrennung
 

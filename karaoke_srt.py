@@ -1,29 +1,34 @@
 #!/usr/bin/env python3
 """
-karaoke_srt.py – erzeugt eine wortgenaue SRT-Datei für Karaoke-Videos.
+karaoke_srt.py – erzeugt aus YouTube-Link (oder Video-/Audiodatei) + Lyrics ein
+fertiges Karaoke-Video und eine wortgenaue SRT-Datei.
 
 Pipeline:
-  1. yt-dlp      : Audio vom YouTube-Link laden (oder lokale Audiodatei nutzen)
-  2. Demucs      : Gesang vom Instrumental trennen (verbessert das Timing massiv)
+  1. yt-dlp      : Video laden (oder lokale Datei nutzen)
+  2. RoFormer/Demucs : Gesang vom Instrumental trennen
   3. stable-ts   : Forced Alignment – die bekannten Lyrics werden direkt an die
                    Gesangsspur angelegt (keine fehleranfällige Transkription)
   4. SRT-Export  : ein Eintrag pro Wort, am Zeilenende wird ein Marker ("?") angehängt
+  5. Video       : abgedunkeltes Originalvideo + Karaoke-Text + Instrumental
 
 Beispiel (Lyrics liegen in lyrics/keine_arbeit_ohne_lohn.txt):
   uv run karaoke_srt.py "https://youtu.be/..." keine_arbeit_ohne_lohn -l de
+  uv run karaoke_srt.py "C:\\Videos\\song.mp4" keine_arbeit_ohne_lohn -l de
 
 Ergebnis in work/keine_arbeit_ohne_lohn/ (bei erneutem Lauf …_v2, _v3, …):
-  keine_arbeit_ohne_lohn.mp4   Originalvideo
-  audio.wav / vocals.wav       Audio und abgetrennter Gesang
   keine_arbeit_ohne_lohn.srt   Wortgenaue Untertitel
-  karaoke_overlay.mov          Karaoke-Text, transparent (ProRes 4444) – Stil: content/content.json
+  vocals.wav                   Gesang
+  instrumental.wav             Musik ohne Gesang
+  karaoke_video.mp4            Fertiges Karaoke-Video – Stil: content/content.json
 """
 
 from __future__ import annotations
 
 import argparse
 import re
+import shutil
 import subprocess
+import tempfile
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,44 +42,34 @@ STYLE_FILE = BASE_DIR / "content" / "content.json"
 # --------------------------------------------------------------------------- #
 # 1. Audio beschaffen
 # --------------------------------------------------------------------------- #
-def fetch_media(source: str, workdir: Path) -> Path:
-    """Lädt das Video per yt-dlp als MP4 (H.264, schnittprogrammfreundlich) und
-    extrahiert daraus audio.wav. Eine lokale Datei wird direkt verwendet."""
-    out = workdir / "audio.wav"
-    if out.exists():
-        print("[1/5] Audio bereits vorhanden – Download übersprungen")
-        return out
-
+def fetch_media(source: str, tmp: Path) -> Path:
+    """Gibt die Quelldatei zurück: eine lokale Video-/Audiodatei direkt, eine
+    YouTube-URL wird per yt-dlp als MP4 in den temporären Ordner geladen."""
     local = Path(source).expanduser()
-    if local.exists():
-        media = local
+    if local.is_file():
         print(f"[1/5] Nutze lokale Datei {local.name}")
-    else:
-        media = workdir / f"{workdir.name}.mp4"
-        if not media.exists():
-            print("[1/5] Lade Video mit yt-dlp …")
-            subprocess.run(
-                [sys.executable, "-m", "yt_dlp", "--no-playlist",
-                 "-f", "bv*+ba/b", "-S", "vcodec:h264,ext:mp4:m4a",
-                 "--merge-output-format", "mp4",
-                 "-o", str(media), source],
-                check=True,
-            )
-        if not media.exists():
-            raise RuntimeError(f"yt-dlp hat keine {media.name} erzeugt")
+        return local.resolve()
+    media = tmp / "video.mp4"
+    print("[1/5] Lade Video mit yt-dlp …")
+    subprocess.run(
+        [sys.executable, "-m", "yt_dlp", "--no-playlist", "--quiet", "--progress",
+         "-f", "bv*+ba/b", "-S", "vcodec:h264,ext:mp4:m4a",
+         "--merge-output-format", "mp4", "-o", str(media), source],
+        check=True,
+    )
+    if not media.exists():
+        raise RuntimeError("yt-dlp hat kein Video erzeugt – URL prüfen")
+    return media
 
+
+def extract_audio(media: Path, tmp: Path) -> Path:
+    out = tmp / "audio.wav"
     subprocess.run(
         ["ffmpeg", "-y", "-loglevel", "error", "-i", str(media), "-vn",
          "-ac", "2", "-ar", str(SAMPLE_RATE), str(out)],
         check=True,
     )
     return out
-
-
-def audio_duration(path: Path) -> float:
-    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
-                          "-of", "csv=p=0", str(path)], capture_output=True, text=True)
-    return float(out.stdout.strip())
 
 
 def load_audio(path: Path, sr: int, mono: bool):
@@ -301,13 +296,13 @@ def main() -> None:
                         "demucs (schneller auf CPU). Standard auto: GPU → roformer, sonst demucs")
     p.add_argument("--device", default="auto",
                    help="auto / cpu / cuda (Standard: auto = NVIDIA-GPU falls vorhanden, sonst CPU)")
-    p.add_argument("--no-overlay", action="store_true",
-                   help="Kein karaoke_overlay.mov rendern")
+    p.add_argument("--no-video", action="store_true",
+                   help="Kein karaoke_video.mp4 rendern")
     p.add_argument("--style", type=Path, default=STYLE_FILE,
-                   help="Stil-Datei für das Overlay (Standard: content/content.json)")
+                   help="Stil-Datei für das Video (Standard: content/content.json)")
     p.add_argument("--reuse", action="store_true",
                    help="Neuesten vorhandenen Ordner wiederverwenden statt _vN anzulegen "
-                        "(überspringt Download + Trennung, z.B. für neuen --offset)")
+                        "(überspringt die Trennung, z.B. für neuen Stil oder --offset)")
     p.add_argument("--workdir", type=Path, default=BASE_DIR / "work",
                    help="Basisordner für die Ausgabe (Standard: work/ neben dem Skript)")
     args = p.parse_args()
@@ -329,21 +324,35 @@ def main() -> None:
     if args.separator == "auto":
         args.separator = "roformer" if args.device == "cuda" else "demucs"
 
-    audio = fetch_media(args.source, workdir)
-    vocals = audio if args.no_separate else separate_vocals(
-        audio, workdir, args.device, args.separator)
-    words = align(vocals, lines, args.model, args.language, args.device)
-    out = args.output or workdir / f"{workdir.name}.srt"
-    write_srt(words, out, args.marker, args.offset, args.fill_gaps, args.strip_punct)
+    # Download + Original-Audio sind nur Zwischenschritte → temporärer Ordner,
+    # der am Ende gelöscht wird. Im Ergebnisordner bleiben SRT, WAVs und Video.
+    tmp = Path(tempfile.mkdtemp(prefix="_tmp_", dir=workdir))
+    try:
+        media = fetch_media(args.source, tmp)
+        if args.no_separate:
+            vocals = extract_audio(media, tmp)
+        elif (workdir / "vocals.wav").exists() and (workdir / "instrumental.wav").exists():
+            print("[2/5] Gesang/Instrumental bereits vorhanden – Separation übersprungen")
+            vocals = workdir / "vocals.wav"
+        else:
+            vocals = separate_vocals(extract_audio(media, tmp), workdir,
+                                     args.device, args.separator)
+        words = align(vocals, lines, args.model, args.language, args.device)
+        out = args.output or workdir / f"{workdir.name}.srt"
+        write_srt(words, out, args.marker, args.offset, args.fill_gaps, args.strip_punct)
 
-    if not args.no_overlay:
-        import dataclasses
-        from karaoke_overlay import render_overlay
-        shifted = [dataclasses.replace(w, start=w.start + args.offset, end=w.end + args.offset)
-                   for w in words]
-        render_overlay(shifted, workdir / "karaoke_overlay.mov", args.style,
-                       audio_duration(audio), workdir / f"{workdir.name}.mp4")
-    print(f"Fertig: {len(words)} Wörter in {len(lines)} Zeilen → {out.parent}")
+        if not args.no_video:
+            import dataclasses
+            from karaoke_overlay import render_video
+            shifted = [dataclasses.replace(w, start=w.start + args.offset,
+                                           end=w.end + args.offset) for w in words]
+            instrumental = workdir / "instrumental.wav"
+            render_video(shifted, workdir / "karaoke_video.mp4", args.style, media,
+                         instrumental if instrumental.exists() else None,
+                         use_gpu=args.device == "cuda")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    print(f"Fertig: {len(words)} Wörter in {len(lines)} Zeilen → {workdir}")
 
 
 if __name__ == "__main__":

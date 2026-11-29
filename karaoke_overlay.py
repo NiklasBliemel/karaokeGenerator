@@ -1,6 +1,6 @@
 """
-karaoke_overlay.py – rendert aus den Wortzeiten ein transparentes Karaoke-Video
-(karaoke_overlay.mov, ProRes 4444 mit Alphakanal) zum Drüberlegen in DaVinci Resolve.
+karaoke_overlay.py – rendert aus den Wortzeiten das fertige Karaoke-Video
+(karaoke_video.mp4): abgedunkeltes Originalvideo + Karaoke-Text + Instrumental.
 
 Gestaltung kommt aus content/content.json:
   colors.text_main    Textfarbe vor dem Singen
@@ -12,6 +12,8 @@ Gestaltung kommt aus content/content.json:
                       oder "default"
   position.x / y1 / y2  Prozent: x von links, y von unten (y1 = obere, y2 = untere Zeile)
   max_line_num   Anzahl gleichzeitig sichtbarer Zeilen (aktuell 2)
+  video_brightness      Helligkeit des Hintergrundvideos (1 = original, 0 = schwarz)
+  audio                 "instrumental" (Standard) oder "original"
 
 Ablauf: Zeilen wechseln zwischen oberem (y1) und unterem (y2) Platz. Jede Zeile
 erscheint LEAD s bevor sie gesungen wird und färbt sich Wort für Wort fließend ein.
@@ -24,6 +26,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -39,6 +42,7 @@ COUNTDOWN_DOTS = 3          # Punkte (= Sekunden) vor dem Einsatz
 MAX_WIDTH = 0.9             # Zeile darf max. 90 % der Bildbreite einnehmen
 WORD_GAP = 0.18             # zusätzlicher Wortabstand (× Schriftgröße)
 STROKE = 0.08               # Konturstärke (× Schriftgröße)
+DEFAULT_BRIGHTNESS = 0.5    # Helligkeit des Hintergrundvideos (1 = original, 0 = schwarz)
 
 
 # --------------------------------------------------------------------------- #
@@ -63,6 +67,8 @@ class Style:
     y1: float
     y2: float
     slots: int
+    brightness: float = DEFAULT_BRIGHTNESS
+    audio: str = "instrumental"
 
     @classmethod
     def load(cls, path: Path) -> "Style":
@@ -91,6 +97,8 @@ class Style:
             y1=float(pos.get("y1", 30)) / 100,
             y2=float(pos.get("y2", 20)) / 100,
             slots=int(cfg.get("max_line_num", 2)),
+            brightness=float(cfg.get("video_brightness", DEFAULT_BRIGHTNESS)),
+            audio=str(cfg.get("audio", "instrumental")).lower(),
         )
 
     def font(self, px: int) -> ImageFont.FreeTypeFont:
@@ -309,24 +317,54 @@ def render_frame(canvas: np.ndarray, t: float, lines: list[Line],
         _blit(canvas, img, ln.left, ln.top, max(0.0, a))
 
 
-def video_props(path: Path | None) -> tuple[int, int, str]:
-    """Breite, Höhe, Framerate (als ffmpeg-String) des Videos – sonst 1080p25."""
-    if path and path.exists():
-        out = subprocess.run(
-            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
-             "stream=width,height,r_frame_rate", "-of", "csv=p=0", str(path)],
-            capture_output=True, text=True).stdout.strip()
-        if out:
-            w, h, r = out.split(",")[:3]
-            return int(w), int(h), r
-    return 1920, 1080, "25"
+def probe(path: Path) -> dict:
+    """Breite, Höhe, Framerate, Dauer und ob überhaupt ein Bild vorhanden ist
+    (bei Audiodateien wird ein schwarzes 1080p-Bild verwendet)."""
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries",
+         "stream=codec_type,width,height,r_frame_rate:stream_disposition=attached_pic"
+         ":format=duration", "-of", "json", str(path)],
+        capture_output=True, text=True, check=True).stdout
+    info = json.loads(out)
+    video = next((s for s in info.get("streams", []) if s.get("codec_type") == "video"
+                  and not s.get("disposition", {}).get("attached_pic")), None)
+    res = {"duration": float(info["format"]["duration"]), "has_video": bool(video),
+           "w": 1920, "h": 1080, "rate": "25"}
+    if video:
+        res.update(w=int(video["width"]), h=int(video["height"]), rate=video["r_frame_rate"])
+    return res
 
 
-def render_overlay(words, out: Path, style_path: Path, duration: float,
-                   video: Path | None = None) -> None:
+def pick_encoder(use_gpu: bool) -> list[str]:
+    """Schnellster funktionierender H.264-Encoder: NVIDIA (NVENC), Apple
+    (VideoToolbox), sonst x264 auf der CPU. Jeder Kandidat wird kurz getestet."""
+    available = subprocess.run(["ffmpeg", "-hide_banner", "-encoders"],
+                               capture_output=True, text=True).stdout
+    candidates = []
+    if use_gpu and "h264_nvenc" in available:
+        candidates.append(["-c:v", "h264_nvenc", "-preset", "p5", "-rc", "vbr",
+                           "-cq", "23", "-b:v", "0"])
+    if sys.platform == "darwin" and "h264_videotoolbox" in available:
+        candidates.append(["-c:v", "h264_videotoolbox", "-q:v", "55"])
+    candidates.append(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20"])
+    for enc in candidates:
+        test = subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i",
+                               "color=s=640x360:d=0.2", *enc, "-f", "null", "-"],
+                              capture_output=True)
+        if test.returncode == 0:
+            return enc
+    return candidates[-1]
+
+
+def render_video(words, out: Path, style_path: Path, media: Path,
+                 audio: Path | None, use_gpu: bool = False) -> None:
+    """Rendert karaoke_video.mp4: abgedunkeltes Originalvideo + Karaoke-Text.
+    Python zeichnet nur den schmalen Textstreifen; ffmpeg dunkelt ab, legt den
+    Streifen drüber und kodiert – das Originalvideo wird nie in Python geladen."""
     style = Style.load(style_path)
     print(f"  Schrift: {Path(style.font_path).name if style.font_path else 'Standard'}")
-    W, H, rate = video_props(video)
+    info = probe(media)
+    W, H, rate, duration = info["w"], info["h"], info["rate"], info["duration"]
     num, _, den = rate.partition("/")
     fps = float(num) / float(den or 1)
 
@@ -336,22 +374,54 @@ def render_overlay(words, out: Path, style_path: Path, duration: float,
     schedule(lines, style, W, H)
     dots = _dots(style, H)
 
+    # Nur der Bereich, in dem Text/Punkte vorkommen, wird gezeichnet und übertragen
+    band_top = max(0, min(ln.top - dots[0].shape[0] - 8 for ln in lines) // 2 * 2)
+    band_bot = min(H, -(-max(ln.top + ln.base.shape[0] for ln in lines) // 2) * 2)
+    for ln in lines:
+        ln.top -= band_top
+    band_h = band_bot - band_top
+
+    b = min(1.0, max(0.0, style.brightness))
+    darken = (f"lutyuv=y='16+(val-16)*{b}':u='128+(val-128)*{b}':v='128+(val-128)*{b}'"
+              if b < 1 else "null")
+    if info["has_video"]:
+        src = ["-i", str(media)]
+    else:
+        src = ["-f", "lavfi", "-i", f"color=c=black:s={W}x{H}:r={rate}:d={duration}"]
+    # Tonspur: Instrumental (Standard) oder Originalton laut content.json
+    if audio is not None and style.audio != "original":
+        audio_in, audio_map = ["-i", str(audio)], ["-map", "2:a"]
+    elif info["has_video"]:
+        audio_in, audio_map = [], ["-map", "0:a?"]
+    else:  # reine Audiodatei: Hintergrund ist schwarz, Ton kommt aus der Datei
+        audio_in, audio_map = ["-i", str(media)], ["-map", "2:a"]
+
+    enc = pick_encoder(use_gpu)
     n_frames = int(np.ceil(duration * fps))
-    print(f"[5/5] Rendere Karaoke-Overlay ({W}x{H}, {fps:g} fps, {n_frames} Frames) …")
-    proc = subprocess.Popen(
-        ["ffmpeg", "-y", "-loglevel", "error",
-         "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{W}x{H}", "-r", rate, "-i", "-",
-         "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le",
-         "-vendor", "apl0", str(out)],
-        stdin=subprocess.PIPE)
-    canvas = np.zeros((H, W, 4), dtype=np.uint8)
+    print(f"[5/5] Rendere Karaoke-Video ({W}x{H}, {fps:g} fps, Helligkeit {b:g}, "
+          f"Encoder {enc[1]}) …")
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", *src,
+           "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{W}x{band_h}", "-r", rate, "-i", "-",
+           *audio_in,
+           "-filter_complex",
+           f"[0:v]setpts=PTS-STARTPTS,{darken}[bg];[1:v]setpts=PTS-STARTPTS[txt];"
+           f"[bg][txt]overlay=0:{band_top}:eof_action=pass:format=auto,format=yuv420p[v]",
+           "-map", "[v]", *audio_map, *enc, "-c:a", "aac", "-b:a", "192k",
+           "-movflags", "+faststart", str(out)]
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    canvas = np.zeros((band_h, W, 4), dtype=np.uint8)
     try:
         for f in range(n_frames):
             render_frame(canvas, f / fps, lines, dots, style)
             proc.stdin.write(canvas.tobytes())
             if f % int(fps * 20) == 0:
                 print(f"  {f / fps:6.0f} s / {duration:.0f} s", flush=True)
+    except BrokenPipeError:
+        pass
     finally:
-        proc.stdin.close()
+        try:
+            proc.stdin.close()
+        except BrokenPipeError:
+            pass
         if proc.wait() != 0:
-            raise RuntimeError("ffmpeg konnte das Overlay nicht schreiben")
+            raise RuntimeError("ffmpeg konnte das Karaoke-Video nicht schreiben")
