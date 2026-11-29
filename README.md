@@ -8,6 +8,7 @@ Erzeugt aus einem YouTube-Link und einer Lyrics-Datei eine **wortgenaue SRT-Unte
 2. **BS-RoFormer** (mit NVIDIA-GPU) bzw. **Demucs** (ohne GPU) trennt Gesang und Instrumental
 3. **stable-ts / Whisper** legt die Lyrics per *Forced Alignment* an die Gesangsspur an – der Text wird also nicht transkribiert, sondern nur zeitlich eingeordnet
 4. Ausgabe als SRT
+5. **Karaoke-Overlay**: transparentes Video mit dem Karaoke-Text (Stil aus `content/content.json`)
 
 Alles läuft lokal und kostenlos.
 
@@ -62,6 +63,7 @@ Ergebnis in `work/songname/` (bei erneutem Lauf `songname_v2`, `_v3`, …):
 | `audio.wav` | Original-Audio (mit Gesang) |
 | `instrumental.wav` | Musik ohne Gesang – fürs Karaoke-Video |
 | `vocals.wav` | abgetrennter Gesang (wird fürs Timing verwendet) |
+| `karaoke_overlay.mov` | Karaoke-Text mit transparentem Hintergrund (ProRes 4444, ca. 6 MB/s) – in Resolve auf eine Spur über das Video legen |
 
 ### Optionen
 
@@ -76,8 +78,39 @@ Ergebnis in `work/songname/` (bei erneutem Lauf `songname_v2`, `_v3`, …):
 | `--device cpu` | GPU nicht nutzen (Standard: automatisch) |
 | `--separator roformer` / `demucs` | Trennverfahren erzwingen (Standard: GPU → roformer, sonst demucs) |
 | `--no-separate` | Gesangstrennung überspringen |
+| `--no-overlay` | kein `karaoke_overlay.mov` rendern |
+| `--style datei.json` | andere Stil-Datei verwenden |
 
 Alle Optionen: `uv run karaoke_srt.py --help`
+
+### Karaoke-Overlay gestalten
+
+`content/content.json` legt das Aussehen fest.
+
+**Schrift:** Standard ist **Anton** (kostenlos: [fonts.google.com/specimen/Anton](https://fonts.google.com/specimen/Anton)). Eine Schrift wird gefunden, wenn sie auf dem Rechner installiert ist oder ihre `.ttf`/`.otf`-Datei in `content/` liegt. Schriftdateien in `content/` bleiben lokal und werden nicht mit GitHub geteilt. Fehlt die Schrift, wird Arial Black verwendet (Hinweis in der Ausgabe).
+
+```json
+{
+    "colors": {
+        "text_main": "FFF2F4",     // Text vor dem Singen
+        "text_accent": "6D0921",   // Kontur
+        "coloring": "FF2828",      // Füllfarbe beim Singen
+        "FX1": "9B62FF",           // Countdown-Punkte
+        "FX2": "3D1382"            // Kontur der Countdown-Punkte
+    },
+    "font": "Anton",                // Schriftname: installierte Schrift oder Datei in content/
+    "size": "default",             // Schriftgröße in px bei 1080p, "default" = 72
+    "position": { "x": "50", "y1": "30", "y2": "20" },  // % von links / von unten
+    "max_line_num": 2       // gleichzeitig sichtbare Zeilen
+}
+```
+
+- Zeilen wechseln zwischen oberem (`y1`) und unterem (`y2`) Platz und erscheinen 2 s bevor sie gesungen werden.
+- Die Wörter färben sich fließend im Gesangstempo ein.
+- Vor Pausen ab 5 s zeigen drei Punkte den Einsatz an (3-2-1).
+- Zu lange Zeilen werden automatisch verkleinert.
+
+Nur den Stil ändern, ohne neu zu trennen: `--reuse` (dauert ca. 2 Minuten).
 
 ### Gesangstrennung
 

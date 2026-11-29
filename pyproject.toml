@@ -15,6 +15,7 @@ dependencies = [
     "audio-separator>=0.48.0",
     "onnxruntime>=1.32.0",
     "audioread>=3.1.0",
+    "pillow>=13.0.0",
 ]
 
 [tool.uv]

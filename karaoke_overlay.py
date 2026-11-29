@@ -1,0 +1,357 @@
+"""
+karaoke_overlay.py – rendert aus den Wortzeiten ein transparentes Karaoke-Video
+(karaoke_overlay.mov, ProRes 4444 mit Alphakanal) zum Drüberlegen in DaVinci Resolve.
+
+Gestaltung kommt aus content/content.json:
+  colors.text_main    Textfarbe vor dem Singen
+  colors.text_accent  Kontur
+  colors.coloring     Textfarbe beim/nach dem Singen (fließende Füllung)
+  colors.FX1 / FX2    Zusatzelemente (Countdown-Punkte: Füllung / Kontur)
+  font                Dateiname (ohne Endung) in content/ oder Systemschrift
+  size                Schriftgröße in px bei 1080p (wird mit der Auflösung skaliert)
+                      oder "default"
+  position.x / y1 / y2  Prozent: x von links, y von unten (y1 = obere, y2 = untere Zeile)
+  max_line_num   Anzahl gleichzeitig sichtbarer Zeilen (aktuell 2)
+
+Ablauf: Zeilen wechseln zwischen oberem (y1) und unterem (y2) Platz. Jede Zeile
+erscheint LEAD s bevor sie gesungen wird und färbt sich Wort für Wort fließend ein.
+Vor Pausen ≥ COUNTDOWN_GAP s zeigt ein 3-2-1-Punkte-Countdown den Einsatz an.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+DEFAULT_SIZE_1080 = 72      # px bei 1080p – gut lesbar, passt für typische Zeilen
+LEAD = 2.0                  # s: Zeile erscheint so lange vor dem ersten Wort
+HOLD = 0.5                  # s: Zeile bleibt nach dem letzten Wort stehen
+FADE = 0.25                 # s: Ein-/Ausblenden
+COUNTDOWN_GAP = 5.0         # s: ab dieser Pause gibt es einen Countdown
+COUNTDOWN_DOTS = 3          # Punkte (= Sekunden) vor dem Einsatz
+MAX_WIDTH = 0.9             # Zeile darf max. 90 % der Bildbreite einnehmen
+WORD_GAP = 0.18             # zusätzlicher Wortabstand (× Schriftgröße)
+STROKE = 0.08               # Konturstärke (× Schriftgröße)
+
+
+# --------------------------------------------------------------------------- #
+# Stil
+# --------------------------------------------------------------------------- #
+def _rgb(hexstr: str) -> tuple[int, int, int]:
+    h = hexstr.strip().lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))  # type: ignore[return-value]
+
+
+@dataclass
+class Style:
+    main: tuple
+    accent: tuple
+    coloring: tuple
+    fx1: tuple
+    fx2: tuple
+    font_path: str | None
+    font_name: str
+    size_1080: float
+    x: float
+    y1: float
+    y2: float
+    slots: int
+
+    @classmethod
+    def load(cls, path: Path) -> "Style":
+        cfg = json.loads(path.read_text(encoding="utf-8-sig"))
+        c = cfg.get("colors", {})
+        pos = cfg.get("position", {})
+        size = cfg.get("size", "default")
+        font_name = cfg.get("font", "")
+        font_path = find_font(font_name, path.parent)
+        if not font_path:
+            fallback = next((f for f in map(lambda n: find_font(n, path.parent), FALLBACK_FONTS)
+                             if f), None)
+            print(f"  Hinweis: Schrift '{font_name}' nicht gefunden (weder installiert noch "
+                  f"in {path.parent}) – nutze {Path(fallback).name if fallback else 'Standardschrift'}.")
+            font_path = fallback
+        return cls(
+            main=_rgb(c.get("text_main", "FFFFFF")),
+            accent=_rgb(c.get("text_accent", "000000")),
+            coloring=_rgb(c.get("coloring", "FF2828")),
+            fx1=_rgb(c.get("FX1", "FFFFFF")),
+            fx2=_rgb(c.get("FX2", "000000")),
+            font_path=font_path,
+            font_name=font_name,
+            size_1080=DEFAULT_SIZE_1080 if str(size).lower() == "default" else float(size),
+            x=float(pos.get("x", 50)) / 100,
+            y1=float(pos.get("y1", 30)) / 100,
+            y2=float(pos.get("y2", 20)) / 100,
+            slots=int(cfg.get("max_line_num", 2)),
+        )
+
+    def font(self, px: int) -> ImageFont.FreeTypeFont:
+        if self.font_path:
+            return ImageFont.truetype(self.font_path, px)
+        return ImageFont.load_default(px)
+
+
+FONT_EXTS = (".ttf", ".otf", ".ttc")
+FALLBACK_FONTS = ("Arial Black", "Arial Bold", "Helvetica", "DejaVu Sans Bold", "Arial")
+
+
+def _font_dirs(content_dir: Path) -> list[Path]:
+    """content/ zuerst, dann Benutzer- und Systemschriften (Windows/macOS/Linux)."""
+    home = Path.home()
+    dirs = [content_dir,
+            # Windows (pro Benutzer installierte Schriften liegen in LOCALAPPDATA)
+            Path(os.environ.get("LOCALAPPDATA", home / "AppData/Local")) / "Microsoft/Windows/Fonts",
+            Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts",
+            # macOS
+            home / "Library/Fonts", Path("/Library/Fonts"), Path("/System/Library/Fonts"),
+            # Linux
+            home / ".local/share/fonts", home / ".fonts", Path("/usr/share/fonts")]
+    return [d for d in dirs if d.is_dir()]
+
+
+def find_font(name: str, content_dir: Path) -> str | None:
+    """Sucht eine Schrift per Datei- oder Familienname, z.B. "Anton" findet
+    Anton-Regular.ttf. Bevorzugt den Regular-Schnitt."""
+    if not name:
+        return None
+    key = re.sub(r"[\s_-]", "", name).lower()
+    files = [f for d in _font_dirs(content_dir) for f in d.rglob("*")
+             if f.suffix.lower() in FONT_EXTS]
+
+    def norm(s: str) -> str:
+        return re.sub(r"[\s_-]", "", s).lower()
+
+    # 1. Dateiname: exakt, dann "<name>-Regular", dann beginnt mit <name>
+    for test in (lambda s: s == key, lambda s: s == key + "regular",
+                 lambda s: s.startswith(key)):
+        for f in files:
+            if test(norm(f.stem)):
+                return str(f)
+    # 2. Familienname aus der Schriftdatei
+    for f in files:
+        try:
+            family, sub = ImageFont.truetype(str(f), 10).getname()
+        except OSError:
+            continue
+        if norm(family or "") == key and norm(sub or "") in ("regular", ""):
+            return str(f)
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# Zeilen vorbereiten
+# --------------------------------------------------------------------------- #
+@dataclass
+class Line:
+    words: list            # [(text, start, end)]
+    base: np.ndarray = None       # RGBA, ungesungen
+    sung: np.ndarray = None       # RGBA, eingefärbt
+    spans: list = field(default_factory=list)  # [(x0, x1, start, end)] in Bild-px
+    left: int = 0          # Position im Frame
+    top: int = 0
+    appear: float = 0.0
+    vanish: float = 0.0
+    countdown: bool = False
+
+    @property
+    def start(self) -> float:
+        return self.words[0][1]
+
+    @property
+    def end(self) -> float:
+        return self.words[-1][2]
+
+
+def group_lines(words) -> list[Line]:
+    """Word-Objekte (mit .line_end) → Zeilen."""
+    lines, cur = [], []
+    for w in words:
+        cur.append((w.text, w.start, w.end))
+        if w.line_end:
+            lines.append(Line(cur))
+            cur = []
+    if cur:
+        lines.append(Line(cur))
+    return lines
+
+
+def render_line(line: Line, style: Style, W: int, H: int) -> None:
+    scale = H / 1080
+    px = max(8, round(style.size_1080 * scale))
+    texts = [t for t, _, _ in line.words]
+
+    def layout(font, px):
+        """x-Position jedes Worts; Wortabstand = Leerzeichen + WORD_GAP·Größe."""
+        gap = font.getlength(" ") + px * WORD_GAP
+        xs, x = [], 0.0
+        for t in texts:
+            xs.append(x)
+            x += font.getlength(t) + gap
+        return xs, x - gap
+
+    font = style.font(px)
+    xs, width = layout(font, px)
+    # Zu lange Zeilen verkleinern, bis sie in MAX_WIDTH passen
+    while px > 8 and width + px * 0.2 > W * MAX_WIDTH:
+        px = int(px * 0.95)
+        font = style.font(px)
+        xs, width = layout(font, px)
+    stroke = max(1, round(px * STROKE))
+    pad = stroke + 4
+    asc, desc = font.getmetrics()
+    w = int(width) + 2 * pad
+    h = asc + desc + 2 * pad
+
+    imgs = []
+    for fill in (style.main, style.coloring):
+        img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(img)
+        for t, x in zip(texts, xs):
+            draw.text((pad + x, pad), t, font=font, fill=fill + (255,),
+                      stroke_width=stroke, stroke_fill=style.accent + (255,))
+        imgs.append(np.asarray(img).copy())
+    line.base, line.sung = imgs
+
+    # Pixelbereich jedes Worts (inkl. Kontur) für die fließende Füllung
+    for (t, s, e), x in zip(line.words, xs):
+        line.spans.append((pad + x - stroke, pad + x + font.getlength(t) + stroke, s, e))
+
+
+def schedule(lines: list[Line], style: Style, W: int, H: int) -> None:
+    """Platz (oben/unten abwechselnd), Ein-/Ausblendzeit und Countdown je Zeile."""
+    ys = [style.y1, style.y2]
+    n = max(1, style.slots)
+    for i, ln in enumerate(lines):
+        h, w = ln.base.shape[:2]
+        y_center = H * (1 - ys[i % len(ys)])
+        ln.left = round(W * style.x - w / 2)
+        ln.top = round(y_center - h / 2)
+        prev_same = lines[i - n] if i >= n else None
+        ln.appear = max(0.0, ln.start - LEAD)
+        if prev_same:
+            ln.appear = max(ln.appear, prev_same.vanish)
+        nxt_same = lines[i + n] if i + n < len(lines) else None
+        ln.vanish = ln.end + HOLD
+        if nxt_same:
+            ln.vanish = max(ln.end, min(ln.vanish, nxt_same.start - LEAD))
+        prev_end = lines[i - 1].end if i > 0 else 0.0
+        ln.countdown = ln.start - prev_end >= COUNTDOWN_GAP
+
+
+# --------------------------------------------------------------------------- #
+# Frames
+# --------------------------------------------------------------------------- #
+def _blit(canvas: np.ndarray, img: np.ndarray, left: int, top: int, alpha: float) -> None:
+    H, W = canvas.shape[:2]
+    h, w = img.shape[:2]
+    x0, y0 = max(0, left), max(0, top)
+    x1, y1 = min(W, left + w), min(H, top + h)
+    if x0 >= x1 or y0 >= y1:
+        return
+    src = img[y0 - top:y1 - top, x0 - left:x1 - left]
+    if alpha < 1:
+        src = src.copy()
+        src[..., 3] = (src[..., 3] * alpha).astype(np.uint8)
+    dst = canvas[y0:y1, x0:x1]
+    mask = src[..., 3] >= dst[..., 3]
+    dst[mask] = src[mask]
+
+
+def _fill_x(line: Line, t: float) -> float:
+    fx = 0.0
+    for x0, x1, s, e in line.spans:
+        if t < s:
+            break
+        fx = x1 if t >= e or e <= s else x0 + (x1 - x0) * (t - s) / (e - s)
+    return fx
+
+
+def _dots(style: Style, H: int) -> np.ndarray:
+    r = max(4, round(style.size_1080 * H / 1080 * 0.14))
+    b = max(1, round(r * 0.35))
+    d = 2 * (r + b)
+    gap = round(r * 1.2)
+    img = Image.new("RGBA", (COUNTDOWN_DOTS * d + (COUNTDOWN_DOTS - 1) * gap, d), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(img)
+    for k in range(COUNTDOWN_DOTS):
+        x = k * (d + gap)
+        dr.ellipse((x + b // 2, b // 2, x + d - b // 2, d - b // 2),
+                   fill=style.fx1 + (255,), outline=style.fx2 + (255,), width=b)
+    return np.asarray(img).copy(), d + gap
+
+
+def render_frame(canvas: np.ndarray, t: float, lines: list[Line],
+                 dots: tuple, style: Style) -> None:
+    canvas[:] = 0
+    dots_img, step = dots
+    for ln in lines:
+        # FX: Countdown-Punkte über dem Zeilenanfang, einer verschwindet pro Sekunde
+        if ln.countdown and ln.start - COUNTDOWN_DOTS <= t < ln.start:
+            n = min(COUNTDOWN_DOTS, int(np.ceil(ln.start - t)))
+            sub = dots_img[:, : n * step - (step - dots_img.shape[0])]
+            _blit(canvas, sub, ln.left + 4, ln.top - dots_img.shape[0] - 4, 1.0)
+        if not (ln.appear <= t < ln.vanish):
+            continue
+        a = min(1.0, (t - ln.appear) / FADE, (ln.vanish - t) / FADE)
+        img = ln.base
+        fx = int(round(_fill_x(ln, t)))
+        if fx > 0:
+            img = ln.base.copy()
+            img[:, :fx] = ln.sung[:, :fx]
+        _blit(canvas, img, ln.left, ln.top, max(0.0, a))
+
+
+def video_props(path: Path | None) -> tuple[int, int, str]:
+    """Breite, Höhe, Framerate (als ffmpeg-String) des Videos – sonst 1080p25."""
+    if path and path.exists():
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+             "stream=width,height,r_frame_rate", "-of", "csv=p=0", str(path)],
+            capture_output=True, text=True).stdout.strip()
+        if out:
+            w, h, r = out.split(",")[:3]
+            return int(w), int(h), r
+    return 1920, 1080, "25"
+
+
+def render_overlay(words, out: Path, style_path: Path, duration: float,
+                   video: Path | None = None) -> None:
+    style = Style.load(style_path)
+    print(f"  Schrift: {Path(style.font_path).name if style.font_path else 'Standard'}")
+    W, H, rate = video_props(video)
+    num, _, den = rate.partition("/")
+    fps = float(num) / float(den or 1)
+
+    lines = group_lines(words)
+    for ln in lines:
+        render_line(ln, style, W, H)
+    schedule(lines, style, W, H)
+    dots = _dots(style, H)
+
+    n_frames = int(np.ceil(duration * fps))
+    print(f"[5/5] Rendere Karaoke-Overlay ({W}x{H}, {fps:g} fps, {n_frames} Frames) …")
+    proc = subprocess.Popen(
+        ["ffmpeg", "-y", "-loglevel", "error",
+         "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{W}x{H}", "-r", rate, "-i", "-",
+         "-c:v", "prores_ks", "-profile:v", "4444", "-pix_fmt", "yuva444p10le",
+         "-vendor", "apl0", str(out)],
+        stdin=subprocess.PIPE)
+    canvas = np.zeros((H, W, 4), dtype=np.uint8)
+    try:
+        for f in range(n_frames):
+            render_frame(canvas, f / fps, lines, dots, style)
+            proc.stdin.write(canvas.tobytes())
+            if f % int(fps * 20) == 0:
+                print(f"  {f / fps:6.0f} s / {duration:.0f} s", flush=True)
+    finally:
+        proc.stdin.close()
+        if proc.wait() != 0:
+            raise RuntimeError("ffmpeg konnte das Overlay nicht schreiben")

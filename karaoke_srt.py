@@ -16,6 +16,7 @@ Ergebnis in work/keine_arbeit_ohne_lohn/ (bei erneutem Lauf …_v2, _v3, …):
   keine_arbeit_ohne_lohn.mp4   Originalvideo
   audio.wav / vocals.wav       Audio und abgetrennter Gesang
   keine_arbeit_ohne_lohn.srt   Wortgenaue Untertitel
+  karaoke_overlay.mov          Karaoke-Text, transparent (ProRes 4444) – Stil: content/content.json
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from pathlib import Path
 SAMPLE_RATE = 44100
 BASE_DIR = Path(__file__).resolve().parent
 LYRICS_DIR = BASE_DIR / "lyrics"
+STYLE_FILE = BASE_DIR / "content" / "content.json"
 
 
 # --------------------------------------------------------------------------- #
@@ -40,17 +42,17 @@ def fetch_media(source: str, workdir: Path) -> Path:
     extrahiert daraus audio.wav. Eine lokale Datei wird direkt verwendet."""
     out = workdir / "audio.wav"
     if out.exists():
-        print("[1/4] Audio bereits vorhanden – Download übersprungen")
+        print("[1/5] Audio bereits vorhanden – Download übersprungen")
         return out
 
     local = Path(source).expanduser()
     if local.exists():
         media = local
-        print(f"[1/4] Nutze lokale Datei {local.name}")
+        print(f"[1/5] Nutze lokale Datei {local.name}")
     else:
         media = workdir / f"{workdir.name}.mp4"
         if not media.exists():
-            print("[1/4] Lade Video mit yt-dlp …")
+            print("[1/5] Lade Video mit yt-dlp …")
             subprocess.run(
                 [sys.executable, "-m", "yt_dlp", "--no-playlist",
                  "-f", "bv*+ba/b", "-S", "vcodec:h264,ext:mp4:m4a",
@@ -67,6 +69,12 @@ def fetch_media(source: str, workdir: Path) -> Path:
         check=True,
     )
     return out
+
+
+def audio_duration(path: Path) -> float:
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                          "-of", "csv=p=0", str(path)], capture_output=True, text=True)
+    return float(out.stdout.strip())
 
 
 def load_audio(path: Path, sr: int, mono: bool):
@@ -93,7 +101,7 @@ def separate_vocals(audio: Path, workdir: Path, device: str, method: str) -> Pat
     """Schreibt vocals.wav (Gesang) und instrumental.wav (Musik ohne Gesang)."""
     out = workdir / "vocals.wav"
     if out.exists() and (workdir / "instrumental.wav").exists():
-        print("[2/4] Gesang/Instrumental bereits vorhanden – Separation übersprungen")
+        print("[2/5] Gesang/Instrumental bereits vorhanden – Separation übersprungen")
         return out
     if method == "roformer":
         _separate_roformer(audio, workdir)
@@ -105,7 +113,7 @@ def separate_vocals(audio: Path, workdir: Path, device: str, method: str) -> Pat
 def _separate_roformer(audio: Path, workdir: Path) -> None:
     """BS-RoFormer: deutlich sauberere Trennung als Demucs, braucht aber eine GPU,
     um schnell zu sein (CPU: >10 Min. pro Song)."""
-    print("[2/4] Trenne Gesang mit BS-RoFormer …")
+    print("[2/5] Trenne Gesang mit BS-RoFormer …")
     from audio_separator.separator import Separator
 
     sep = Separator(output_dir=str(workdir), output_format="WAV",
@@ -116,7 +124,7 @@ def _separate_roformer(audio: Path, workdir: Path) -> None:
 
 
 def _separate_demucs(audio: Path, workdir: Path, device: str) -> None:
-    print("[2/4] Trenne Gesang mit Demucs (htdemucs) …")
+    print("[2/5] Trenne Gesang mit Demucs (htdemucs) …")
     import numpy as np
     import soundfile as sf
     import torch
@@ -173,7 +181,7 @@ class Word:
 
 def align(vocals: Path, lines: list[list[str]], model_name: str,
           language: str | None, device: str) -> list[Word]:
-    print(f"[3/4] Forced Alignment mit stable-ts / Whisper '{model_name}' …")
+    print(f"[3/5] Forced Alignment mit stable-ts / Whisper '{model_name}' …")
     import stable_whisper
 
     text = "\n".join(" ".join(l) for l in lines)
@@ -221,7 +229,7 @@ def fmt(t: float) -> str:
 
 def write_srt(words: list[Word], out: Path, marker: str, offset: float,
               fill_gaps: float, strip_punct: bool = False) -> None:
-    print(f"[4/4] Schreibe {out}")
+    print(f"[4/5] Schreibe {out}")
     entries = []
     for i, w in enumerate(words):
         start, end = w.start + offset, w.end + offset
@@ -293,6 +301,10 @@ def main() -> None:
                         "demucs (schneller auf CPU). Standard auto: GPU → roformer, sonst demucs")
     p.add_argument("--device", default="auto",
                    help="auto / cpu / cuda (Standard: auto = NVIDIA-GPU falls vorhanden, sonst CPU)")
+    p.add_argument("--no-overlay", action="store_true",
+                   help="Kein karaoke_overlay.mov rendern")
+    p.add_argument("--style", type=Path, default=STYLE_FILE,
+                   help="Stil-Datei für das Overlay (Standard: content/content.json)")
     p.add_argument("--reuse", action="store_true",
                    help="Neuesten vorhandenen Ordner wiederverwenden statt _vN anzulegen "
                         "(überspringt Download + Trennung, z.B. für neuen --offset)")
@@ -323,7 +335,15 @@ def main() -> None:
     words = align(vocals, lines, args.model, args.language, args.device)
     out = args.output or workdir / f"{workdir.name}.srt"
     write_srt(words, out, args.marker, args.offset, args.fill_gaps, args.strip_punct)
-    print(f"Fertig: {len(words)} Wörter in {len(lines)} Zeilen → {out}")
+
+    if not args.no_overlay:
+        import dataclasses
+        from karaoke_overlay import render_overlay
+        shifted = [dataclasses.replace(w, start=w.start + args.offset, end=w.end + args.offset)
+                   for w in words]
+        render_overlay(shifted, workdir / "karaoke_overlay.mov", args.style,
+                       audio_duration(audio), workdir / f"{workdir.name}.mp4")
+    print(f"Fertig: {len(words)} Wörter in {len(lines)} Zeilen → {out.parent}")
 
 
 if __name__ == "__main__":

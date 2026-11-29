@@ -11,3 +11,7 @@ lyrics/*
 
 # Heruntergeladene Trennmodelle
 models/
+
+# Schriftdateien bleiben lokal (Lizenz) – nur content.json wird geteilt
+content/*
+!content/content.json

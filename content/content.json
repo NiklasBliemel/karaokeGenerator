@@ -1,0 +1,17 @@
+{
+    "colors" : {
+        "text_main" : "FFF2F4",
+        "text_accent" : "6D0921",
+        "coloring" : "FF2828",
+        "FX1" : "9B62FF",
+        "FX2" : "3D1382"
+    },
+    "font" : "Anton",
+    "size" : "default",
+    "position" :{
+        "x" : "50",
+        "y1" : "30",
+        "y2" : "20"
+    },
+    "max_line_num" : 2
+}
