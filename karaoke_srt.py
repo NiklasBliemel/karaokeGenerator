@@ -37,6 +37,7 @@ SAMPLE_RATE = 44100
 BASE_DIR = Path(__file__).resolve().parent
 LYRICS_DIR = BASE_DIR / "lyrics"
 STYLE_FILE = BASE_DIR / "content" / "content.json"
+SOURCE_FILE = ".source"     # gemerkte Quelle (URL/Pfad) im Ergebnisordner
 
 
 # --------------------------------------------------------------------------- #
@@ -636,8 +637,10 @@ def main() -> None:
             stream.reconfigure(encoding="utf-8", errors="replace")
 
     p = argparse.ArgumentParser(description="Wortgenaue Karaoke-SRT aus YouTube-Link + Lyrics")
-    p.add_argument("source", help="YouTube-URL oder lokale Audio-/Videodatei")
-    p.add_argument("lyrics", help="Lyrics-Datei (Pfad) oder nur der Name aus dem lyrics-Ordner")
+    p.add_argument("source", help="YouTube-URL oder lokale Audio-/Videodatei "
+                   "(mit --reuse weglassbar: die gemerkte Quelle wird verwendet)")
+    p.add_argument("lyrics", nargs="?",
+                   help="Lyrics-Datei (Pfad) oder nur der Name aus dem lyrics-Ordner")
     p.add_argument("-o", "--output", type=Path,
                    help="Ziel-SRT (Standard: work/<name>/<name>.srt)")
     p.add_argument("-l", "--language", help="Sprachcode, z.B. de oder en (Standard: automatisch)")
@@ -665,12 +668,31 @@ def main() -> None:
     p.add_argument("--workdir", type=Path, default=BASE_DIR / "work",
                    help="Basisordner für die Ausgabe (Standard: work/ neben dem Skript)")
     args = p.parse_args()
+    if args.lyrics is None:          # nur ein Argument: das sind die Lyrics
+        args.source, args.lyrics = None, args.source
+        if not args.reuse:
+            p.error("ohne Quelle (YouTube-Link oder Datei) geht es nur mit --reuse")
 
     lyrics = resolve_lyrics(args.lyrics)
     lines, stanzas = read_lyrics(lyrics)
     workdir = pick_workdir(args.workdir, lyrics.stem, args.reuse)
     workdir.mkdir(parents=True, exist_ok=True)
     print(f"Ordner: {workdir}")
+
+    # Quelle im Ergebnisordner merken (versteckte Datei .source), damit
+    # --reuse später ohne Link bzw. Pfad funktioniert
+    source_file = workdir / SOURCE_FILE
+    if args.source is None:
+        if not source_file.exists():
+            raise SystemExit("Keine Quelle angegeben und keine gemerkte Quelle in "
+                             f"{workdir} – bitte YouTube-Link oder Datei angeben.")
+        args.source = source_file.read_text(encoding="utf-8").strip()
+        print(f"Quelle (gemerkt): {args.source}")
+    else:
+        local = Path(args.source).expanduser()
+        if local.is_file():
+            args.source = str(local.resolve())
+        source_file.write_text(args.source + "\n", encoding="utf-8")
 
     if args.device == "auto":
         import torch

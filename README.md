@@ -95,7 +95,7 @@ Download und Original-Audio sind nur Zwischenschritte und werden am Ende gelösc
 | Option | Wirkung |
 |---|---|
 | `-l de` | Sprache (weglassen = automatisch) |
-| `--reuse` | neuesten Ordner wiederverwenden: Trennung wird übersprungen, SRT und Video werden neu erzeugt (z.B. nach Stiländerung) |
+| `--reuse` | neuesten Ordner wiederverwenden: Trennung wird übersprungen, SRT und Video werden neu erzeugt (z.B. nach Stiländerung). Der Link bzw. die Datei kann dabei weggelassen werden: `uv run karaoke_srt.py songname -l de --reuse` (die Quelle steht in der versteckten Datei `.source` im Ergebnisordner) |
 | `--offset 0.2` | alle Zeiten um 0,2 s verschieben (negativ = früher) |
 | `--strip-punct` | Satzzeichen entfernen (`Krieg!?` → `Krieg?`) |
 | `-m large-v3` | genaueres, langsameres Whisper-Modell (Standard: `medium`) |
