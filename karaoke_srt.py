@@ -222,16 +222,22 @@ SILENCE_DB = 25.0       # so viel leiser als der laute Gesang gilt als Stille
 SILENCE_MIN = 0.2       # s: so lange Stille beendet ein Wort
 MIN_WORD = 0.1          # s: Mindestlänge eines Worts nach der Korrektur
 FRAME = 0.02            # s: Auflösung der Lautstärkemessung
+REJOIN_GAP = 1.0        # s: so lange stumme Pause mitten in einer Zeile ist verdächtig
+SQUASHED = 0.2          # s: kürzere Wörter gelten als zusammengequetscht
 
 
-def fit_to_vocals(words: list[Word], vocals: Path) -> tuple[int, int]:
+def fit_to_vocals(words: list[Word], vocals: Path) -> tuple[int, int, int]:
     """Korrigiert typische Alignment-Fehler anhand der Gesangsspur, die in
     Pausen praktisch still ist:
       - Wörter, die Whisper in eine Pause gelegt hat, werden auf den noch
         freien Gesang zwischen ihren Nachbarwörtern verteilt.
       - Wörter, die über eine Pause hinaus gedehnt sind (oft das letzte Wort
         vor einer Pause), enden dort, wo der Gesang aufhört.
-    Gibt (verschobene, gekürzte) Wörter zurück."""
+      - Wörter, die durch eine lange Pause von ihrer Zeile getrennt und dabei
+        zusammengequetscht sind (z.B. das letzte Wort einer Zeile, das auf den
+        Einsatz der nächsten Zeile gerutscht ist), teilen sich den Gesang
+        ihres Nachbarworts.
+    Gibt (zurückgeholte, verschobene, gekürzte) Wörter zurück."""
     import numpy as np
 
     sr = 16000
@@ -241,10 +247,47 @@ def fit_to_vocals(words: list[Word], vocals: Path) -> tuple[int, int]:
     db = 20 * np.log10(np.sqrt((frames ** 2).mean(1)) + 1e-9)
     quiet = db < np.percentile(db, 95) - SILENCE_DB
 
+    rejoined = _rejoin_line_words(words, quiet)
     trimmed = {id(w) for w in _trim_ends(words, quiet)}
     moved = _move_silent_words(words, quiet)
     trimmed |= {id(w) for w in _trim_ends(words, quiet)}
-    return moved, len(trimmed)
+    return rejoined, moved, len(trimmed)
+
+
+def _rejoin_line_words(words: list[Word], quiet) -> int:
+    """Zwei Nachbarwörter derselben Zeile, zwischen denen eine lange stumme
+    Pause liegt und von denen eins zusammengequetscht ist: Whisper hat das
+    gequetschte Wort an den falschen Gesang geklebt (typisch: letztes Wort
+    der Zeile sitzt auf dem ersten Wort der nächsten Zeile). Beide Wörter
+    werden auf den Gesang des intakten Worts verteilt."""
+    import numpy as np
+
+    n = len(quiet)
+    fixed = 0
+    for i in range(len(words) - 1):
+        a, b = words[i], words[i + 1]
+        if a.line_end:                      # Pause zwischen Zeilen ist normal
+            continue
+        gap = quiet[int(a.end / FRAME):min(n, int(b.start / FRAME))]
+        if b.start - a.end < REJOIN_GAP or gap.size == 0 or gap.mean() < 0.8:
+            continue
+        if b.end - b.start < SQUASHED <= a.end - a.start:
+            host = a
+        elif a.end - a.start < SQUASHED <= b.end - b.start:
+            host = b
+        else:
+            continue
+        f0, f1 = int(host.start / FRAME), min(n, int(np.ceil(host.end / FRAME)))
+        voiced = np.flatnonzero(~quiet[f0:f1]) + f0
+        if len(voiced) < 2 * round(MIN_WORD / FRAME):
+            continue
+        cum = np.cumsum([0, len(a.text), len(b.text)])
+        bounds = np.round(cum / cum[-1] * len(voiced)).astype(int)
+        for w, lo, hi in zip((a, b), bounds[:-1], bounds[1:]):
+            w.start = voiced[lo] * FRAME
+            w.end = (voiced[max(lo, hi - 1)] + 1) * FRAME
+        fixed += 1
+    return fixed
 
 
 def _trim_ends(words: list[Word], quiet) -> list[Word]:
@@ -434,9 +477,10 @@ def main() -> None:
                                      args.device, args.separator)
         words = align(vocals, lines, args.model, args.language, args.device)
         if not args.no_separate:  # im vollen Mix gibt es keine Gesangspausen
-            moved, trimmed = fit_to_vocals(words, vocals)
-            print(f"  Korrektur anhand der Gesangsspur: {moved} Wörter aus Pausen "
-                  f"verschoben, {trimmed} Wortenden gekürzt")
+            rejoined, moved, trimmed = fit_to_vocals(words, vocals)
+            print(f"  Korrektur anhand der Gesangsspur: {rejoined} abgerutschte Wörter "
+                  f"zurückgeholt, {moved} Wörter aus Pausen verschoben, "
+                  f"{trimmed} Wortenden gekürzt")
         out = args.output or workdir / f"{workdir.name}.srt"
         write_srt(words, out, args.marker, args.offset, args.fill_gaps, args.strip_punct)
 
