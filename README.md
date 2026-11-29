@@ -51,7 +51,7 @@ uv sync
 
 Unter Linux bringt PyTorch die CUDA-Bibliotheken direkt mit (Download ca. 3–4 GB). Eine NVIDIA-Grafikkarte wird automatisch genutzt, sofern der Treiber installiert ist (`sudo ubuntu-drivers install`, danach neu starten); ohne GPU läuft alles auf der CPU.
 
-Getestet für PCs mit Intel/AMD-Prozessor (x86_64). Auf ARM-Linux (z.B. Raspberry Pi) müssen einige Pakete selbst kompiliert werden – dafür vorher `sudo apt install build-essential rustc cargo`.
+Ausgelegt für PCs mit Intel/AMD-Prozessor (x86_64). Auf ARM-Linux (z.B. Raspberry Pi) müssen einige Pakete selbst kompiliert werden – dafür vorher `sudo apt install build-essential rustc cargo`.
 
 ### macOS
 
