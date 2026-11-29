@@ -218,6 +218,94 @@ def align(vocals: Path, lines: list[list[str]], model_name: str,
     return words
 
 
+SILENCE_DB = 25.0       # so viel leiser als der laute Gesang gilt als Stille
+SILENCE_MIN = 0.2       # s: so lange Stille beendet ein Wort
+MIN_WORD = 0.1          # s: Mindestlänge eines Worts nach der Korrektur
+FRAME = 0.02            # s: Auflösung der Lautstärkemessung
+
+
+def fit_to_vocals(words: list[Word], vocals: Path) -> tuple[int, int]:
+    """Korrigiert typische Alignment-Fehler anhand der Gesangsspur, die in
+    Pausen praktisch still ist:
+      - Wörter, die Whisper in eine Pause gelegt hat, werden auf den noch
+        freien Gesang zwischen ihren Nachbarwörtern verteilt.
+      - Wörter, die über eine Pause hinaus gedehnt sind (oft das letzte Wort
+        vor einer Pause), enden dort, wo der Gesang aufhört.
+    Gibt (verschobene, gekürzte) Wörter zurück."""
+    import numpy as np
+
+    sr = 16000
+    hop = int(sr * FRAME)
+    audio = load_audio(vocals, sr, mono=True)
+    frames = audio[:len(audio) // hop * hop].reshape(-1, hop)
+    db = 20 * np.log10(np.sqrt((frames ** 2).mean(1)) + 1e-9)
+    quiet = db < np.percentile(db, 95) - SILENCE_DB
+
+    trimmed = {id(w) for w in _trim_ends(words, quiet)}
+    moved = _move_silent_words(words, quiet)
+    trimmed |= {id(w) for w in _trim_ends(words, quiet)}
+    return moved, len(trimmed)
+
+
+def _trim_ends(words: list[Word], quiet) -> list[Word]:
+    need = round(SILENCE_MIN / FRAME)
+    min_len = round(MIN_WORD / FRAME)
+    trimmed = []
+    for w in words:
+        f0, f1 = int(w.start / FRAME), min(len(quiet), int(w.end / FRAME))
+        run = 0
+        for f in range(f0 + min_len, f1):
+            run = run + 1 if quiet[f] else 0
+            if run >= need:
+                w.end = (f - run + 1) * FRAME
+                trimmed.append(w)
+                break
+    return trimmed
+
+
+def _move_silent_words(words: list[Word], quiet) -> int:
+    import numpy as np
+
+    n = len(quiet)
+
+    def silent(w: Word) -> bool:
+        f0 = int(w.start / FRAME)
+        seg = quiet[f0:min(n, max(f0 + 1, int(w.end / FRAME)))]
+        return seg.size == 0 or seg.mean() > 0.5
+
+    bad = [silent(w) for w in words]
+    moved, i = 0, 0
+    while i < len(words):
+        if not bad[i]:
+            i += 1
+            continue
+        j = i
+        while j < len(words) and bad[j]:
+            j += 1
+        group = words[i:j]
+        # Freier Gesang zwischen den korrekt liegenden Nachbarwörtern
+        lo = words[i - 1].end if i > 0 else 0.0
+        hi = words[j].start if j < len(words) else n * FRAME
+        f0, f1 = int(np.ceil(lo / FRAME)), min(n, int(hi / FRAME))
+        voiced = np.flatnonzero(~quiet[f0:f1]) + f0
+        # Nur das längste zusammenhängende Gesangsstück (Lücken < SILENCE_MIN
+        # zählen mit) – kurze Reste sind meist Nachhall der Nachbarwörter
+        if len(voiced):
+            runs = np.split(voiced, np.flatnonzero(np.diff(voiced) > SILENCE_MIN / FRAME) + 1)
+            run = max(runs, key=lambda r: r[-1] - r[0])
+            voiced = voiced[(voiced >= run[0]) & (voiced <= run[-1])]
+        if len(voiced) >= len(group) * round(MIN_WORD / FRAME):
+            # anteilig nach Wortlänge auf die Gesangs-Frames verteilen
+            cum = np.cumsum([0] + [len(w.text) for w in group])
+            bounds = np.round(cum / cum[-1] * len(voiced)).astype(int)
+            for w, a, b in zip(group, bounds[:-1], bounds[1:]):
+                w.start = voiced[a] * FRAME
+                w.end = (voiced[max(a, b - 1)] + 1) * FRAME
+            moved += len(group)
+        i = j
+    return moved
+
+
 # --------------------------------------------------------------------------- #
 # 4. SRT schreiben
 # --------------------------------------------------------------------------- #
@@ -345,6 +433,10 @@ def main() -> None:
             vocals = separate_vocals(extract_audio(media, tmp), workdir,
                                      args.device, args.separator)
         words = align(vocals, lines, args.model, args.language, args.device)
+        if not args.no_separate:  # im vollen Mix gibt es keine Gesangspausen
+            moved, trimmed = fit_to_vocals(words, vocals)
+            print(f"  Korrektur anhand der Gesangsspur: {moved} Wörter aus Pausen "
+                  f"verschoben, {trimmed} Wortenden gekürzt")
         out = args.output or workdir / f"{workdir.name}.srt"
         write_srt(words, out, args.marker, args.offset, args.fill_gaps, args.strip_punct)
 
