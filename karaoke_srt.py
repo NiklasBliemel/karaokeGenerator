@@ -158,19 +158,26 @@ def _separate_demucs(audio: Path, workdir: Path, device: str) -> None:
 SECTION_RE = re.compile(r"^\s*[\[(].*[\])]\s*$")  # z.B. [Chorus], (Refrain)
 
 
-def read_lyrics(path: Path) -> list[list[str]]:
-    """Gibt eine Liste von Zeilen zurück, jede Zeile als Liste von Wörtern.
-    Leere Zeilen und Abschnittsmarker wie [Chorus] werden ignoriert."""
-    lines = []
+def read_lyrics(path: Path) -> tuple[list[list[str]], list[int]]:
+    """Gibt die Zeilen (je eine Liste von Wörtern) und zu jeder Zeile die Nummer
+    ihrer Strophe zurück. Leerzeilen und Abschnittsmarker wie [Chorus] trennen
+    Strophen und werden selbst nicht gesungen."""
+    lines, stanzas = [], []
+    stanza, new_stanza = 0, False
     # utf-8-sig: ignoriert das BOM, das z.B. Windows-Editoren an den Anfang setzen
     for raw in path.read_text(encoding="utf-8-sig").splitlines():
         line = raw.strip()
         if not line or SECTION_RE.match(line):
+            new_stanza = bool(lines)
             continue
+        if new_stanza:
+            stanza += 1
+            new_stanza = False
         lines.append(line.split())
+        stanzas.append(stanza)
     if not lines:
         raise ValueError(f"Keine Lyrics in {path} gefunden")
-    return lines
+    return lines, stanzas
 
 
 @dataclass
@@ -179,9 +186,10 @@ class Word:
     start: float
     end: float
     line_end: bool
+    stanza: int = 0     # Nummer der Strophe (durch Leerzeilen getrennt)
 
 
-def align(vocals: Path, lines: list[list[str]], model_name: str,
+def align(vocals: Path, lines: list[list[str]], stanzas: list[int], model_name: str,
           language: str | None, device: str) -> list[Word]:
     print(f"[3/5] Forced Alignment mit stable-ts / Whisper '{model_name}' …")
     import stable_whisper
@@ -207,14 +215,14 @@ def align(vocals: Path, lines: list[list[str]], model_name: str,
     words: list[Word] = []
     pos = 0
     last = (0.0, 0.0)
-    for line in lines:
+    for line, stanza in zip(lines, stanzas):
         for i, tok in enumerate(line):
             span = char_times[pos:pos + len(tok)] or [last]
             pos += len(tok)
             start, end = span[0][0], span[-1][1]
             last = (end, end)
             words.append(Word(tok, start, max(end, start + 0.05),
-                              line_end=(i == len(line) - 1)))
+                              line_end=(i == len(line) - 1), stanza=stanza))
     return words
 
 
@@ -251,9 +259,74 @@ def fit_to_vocals(words: list[Word], vocals: Path) -> tuple[int, int, int]:
     moved = _move_silent_words(words, quiet)
     # erst nach dem Verschieben: vorher liegt das Nachbarwort oft selbst noch
     # in der Pause, sodass die Lücke zum abgerutschten Wort nicht sichtbar ist
-    rejoined = _rejoin_line_words(words, quiet)
+    rejoined = _fix_stanza_borders(words, quiet) + _rejoin_line_words(words, quiet)
     trimmed |= {id(w) for w in _trim_ends(words, quiet)}
     return rejoined, moved, len(trimmed)
+
+
+def _silent_gap(a: Word, b: Word, quiet) -> float:
+    """Länge der Pause zwischen a und b, falls dort (fast) nicht gesungen wird."""
+    gap = quiet[int(a.end / FRAME):min(len(quiet), int(b.start / FRAME))]
+    return b.start - a.end if gap.size and gap.mean() >= 0.8 else 0.0
+
+
+def _spread(group: list[Word], voiced) -> None:
+    """Verteilt die Wörter anteilig nach Textlänge auf die Gesangs-Frames."""
+    import numpy as np
+
+    cum = np.cumsum([0] + [len(w.text) for w in group])
+    bounds = np.round(cum / cum[-1] * len(voiced)).astype(int)
+    for w, lo, hi in zip(group, bounds[:-1], bounds[1:]):
+        w.start = voiced[lo] * FRAME
+        w.end = (voiced[max(lo, hi - 1)] + 1) * FRAME
+
+
+def _fix_stanza_borders(words: list[Word], quiet) -> int:
+    """Zwischen zwei Strophen liegt meist die längste Pause der Umgebung. Liegt
+    die lange Pause stattdessen in der letzten Zeile der einen bzw. der ersten
+    Zeile der nächsten Strophe, sind die Wörter dahinter bzw. davor über die
+    Strophengrenze gerutscht. Sie werden auf den Gesang auf ihrer Seite der
+    Pause verteilt (zusammen mit dem Wort direkt an der Pause)."""
+    import numpy as np
+
+    n = len(quiet)
+    min_frames = round(MIN_WORD / FRAME)
+    fixed = 0
+    for L in range(len(words) - 1):
+        F = L + 1
+        if words[L].stanza == words[F].stanza:
+            continue
+        border = _silent_gap(words[L], words[F], quiet)
+        # letzte Zeile der alten Strophe: Wörter hinter einer langen Pause?
+        j0 = L
+        while j0 > 0 and not words[j0 - 1].line_end:
+            j0 -= 1
+        gaps = [(_silent_gap(words[j - 1], words[j], quiet), j) for j in range(j0 + 1, L + 1)]
+        g, j = max(gaps, default=(0.0, 0))
+        if g >= REJOIN_GAP and g > border + 0.5:
+            group = words[j - 1:L + 1]          # Wort vor der Pause + abgerutschte
+            f0 = int(group[0].start / FRAME)
+            f1 = min(n, int(np.ceil(words[j - 1].end / FRAME)))
+            voiced = np.flatnonzero(~quiet[f0:f1]) + f0
+            if len(voiced) >= len(group) * min_frames:
+                _spread(group, voiced)
+                fixed += len(group) - 1
+                continue
+        # erste Zeile der neuen Strophe: Wörter vor einer langen Pause?
+        k1 = F
+        while k1 < len(words) - 1 and not words[k1].line_end:
+            k1 += 1
+        gaps = [(_silent_gap(words[k], words[k + 1], quiet), k) for k in range(F, k1)]
+        g, k = max(gaps, default=(0.0, 0))
+        if g >= REJOIN_GAP and g > border + 0.5:
+            group = words[F:k + 2]              # abgerutschte + Wort nach der Pause
+            f0 = int(words[k + 1].start / FRAME)
+            f1 = min(n, int(np.ceil(group[-1].end / FRAME)))
+            voiced = np.flatnonzero(~quiet[f0:f1]) + f0
+            if len(voiced) >= len(group) * min_frames:
+                _spread(group, voiced)
+                fixed += len(group) - 1
+    return fixed
 
 
 def _rejoin_line_words(words: list[Word], quiet) -> int:
@@ -448,7 +521,7 @@ def main() -> None:
     args = p.parse_args()
 
     lyrics = resolve_lyrics(args.lyrics)
-    lines = read_lyrics(lyrics)
+    lines, stanzas = read_lyrics(lyrics)
     workdir = pick_workdir(args.workdir, lyrics.stem, args.reuse)
     workdir.mkdir(parents=True, exist_ok=True)
     print(f"Ordner: {workdir}")
@@ -477,7 +550,7 @@ def main() -> None:
         else:
             vocals = separate_vocals(extract_audio(media, tmp), workdir,
                                      args.device, args.separator)
-        words = align(vocals, lines, args.model, args.language, args.device)
+        words = align(vocals, lines, stanzas, args.model, args.language, args.device)
         if not args.no_separate:  # im vollen Mix gibt es keine Gesangspausen
             rejoined, moved, trimmed = fit_to_vocals(words, vocals)
             print(f"  Korrektur anhand der Gesangsspur: {rejoined} abgerutschte Wörter "
@@ -497,7 +570,8 @@ def main() -> None:
                          use_gpu=args.device == "cuda")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    print(f"Fertig: {len(words)} Wörter in {len(lines)} Zeilen → {workdir}")
+    print(f"Fertig: {len(words)} Wörter in {len(lines)} Zeilen, "
+          f"{stanzas[-1] + 1} Strophen → {workdir}")
 
 
 if __name__ == "__main__":

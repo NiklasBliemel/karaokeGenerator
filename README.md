@@ -64,7 +64,7 @@ uv sync
 
 ## Benutzung
 
-1. Lyrics als `.txt` (UTF-8) in den Ordner `lyrics/` legen (bleibt lokal, wird nicht mit GitHub geteilt) – **eine Zeile pro Vers**. Leerzeilen und Abschnittsmarker wie `[Refrain]` werden ignoriert. Wiederholte Refrains müssen auch im Text wiederholt stehen.
+1. Lyrics als `.txt` (UTF-8) in den Ordner `lyrics/` legen (bleibt lokal, wird nicht mit GitHub geteilt) – **eine Zeile pro Vers**, **Strophen durch eine Leerzeile getrennt** (Abschnittsmarker wie `[Refrain]` trennen ebenfalls). Die Strophen helfen beim Timing – lange Gesangspausen werden zwischen Strophen erwartet, Wörter, die über eine Strophengrenze gerutscht sind, werden zurückgeholt – und bestimmen die Darstellung im Video. Wiederholte Refrains müssen auch im Text wiederholt stehen.
 2. Im Projektordner ausführen (Link bzw. Pfad immer in Anführungszeichen):
 
 ```
@@ -140,6 +140,7 @@ curl -L -o ~/.local/share/fonts/Anton-Regular.ttf https://github.com/google/font
 ```
 
 - Zeilen wechseln zwischen oberem (`y1`) und unterem (`y2`) Platz und erscheinen 2 s bevor sie gesungen werden.
+- Jede Strophe beginnt oben; ihre erste Zeile erscheint erst, wenn die vorherige Strophe verschwunden ist.
 - Die Wörter färben sich fließend im Gesangstempo ein.
 - Vor Pausen ab 5 s zeigen drei Punkte den Einsatz an (3-2-1).
 - Zu lange Zeilen werden automatisch verkleinert.

@@ -172,6 +172,7 @@ class Line:
     appear: float = 0.0
     vanish: float = 0.0
     countdown: bool = False
+    stanza: int = 0
 
     @property
     def start(self) -> float:
@@ -188,10 +189,10 @@ def group_lines(words) -> list[Line]:
     for w in words:
         cur.append((w.text, w.start, w.end))
         if w.line_end:
-            lines.append(Line(cur))
+            lines.append(Line(cur, stanza=getattr(w, "stanza", 0)))
             cur = []
     if cur:
-        lines.append(Line(cur))
+        lines.append(Line(cur, stanza=getattr(words[-1], "stanza", 0)))
     return lines
 
 
@@ -238,22 +239,40 @@ def render_line(line: Line, style: Style, W: int, H: int) -> None:
 
 
 def schedule(lines: list[Line], style: Style, W: int, H: int) -> None:
-    """Platz (oben/unten abwechselnd), Ein-/Ausblendzeit und Countdown je Zeile."""
+    """Platz, Ein-/Ausblendzeit und Countdown je Zeile.
+
+    Innerhalb einer Strophe wechseln die Zeilen zwischen oben (y1) und unten
+    (y2). Jede Strophe beginnt oben, und ihre erste Zeile erscheint erst, wenn
+    alle Zeilen der vorherigen Strophe verschwunden sind – Strophen mischen sich
+    nicht auf dem Bildschirm."""
     ys = [style.y1, style.y2]
-    n = max(1, style.slots)
+    n = max(1, min(style.slots, len(ys)))
+    # Position innerhalb der Strophe und erste Zeile der jeweils nächsten Strophe
+    starts = [i for i in range(len(lines)) if i == 0 or lines[i].stanza != lines[i - 1].stanza]
+    pos = [i - max(s for s in starts if s <= i) for i in range(len(lines))]
+    next_stanza = [next((s for s in starts if s > i), None) for i in range(len(lines))]
+
     for i, ln in enumerate(lines):
         h, w = ln.base.shape[:2]
-        y_center = H * (1 - ys[i % len(ys)])
         ln.left = round(W * style.x - w / 2)
-        ln.top = round(y_center - h / 2)
-        prev_same = lines[i - n] if i >= n else None
-        ln.appear = max(0.0, ln.start - LEAD)
-        if prev_same:
-            ln.appear = max(ln.appear, prev_same.vanish)
-        nxt_same = lines[i + n] if i + n < len(lines) else None
+        ln.top = round(H * (1 - ys[pos[i] % n]) - h / 2)
+        # Ausblenden: wenn die Nachfolgezeile auf demselben Platz (gleiche
+        # Strophe) bzw. die neue Strophe vorbereitet wird
+        same = i + n < len(lines) and lines[i + n].stanza == ln.stanza
+        repl = lines[i + n] if same else (lines[next_stanza[i]] if next_stanza[i] is not None else None)
         ln.vanish = ln.end + HOLD
-        if nxt_same:
-            ln.vanish = max(ln.end, min(ln.vanish, nxt_same.start - LEAD))
+        if repl:
+            ln.vanish = max(ln.end, min(ln.vanish, repl.start - LEAD))
+    for i, ln in enumerate(lines):
+        ln.appear = max(0.0, ln.start - LEAD)
+        if pos[i] == 0:      # neue Strophe: Bildschirm muss frei sein
+            if i > 0:
+                ln.appear = max(ln.appear, max(l.vanish for l in lines[max(0, i - n):i]))
+        else:
+            first_i = i - pos[i]
+            ln.appear = max(ln.appear, lines[first_i].appear)
+            if pos[i] >= n:
+                ln.appear = max(ln.appear, lines[i - n].vanish)
         prev_end = lines[i - 1].end if i > 0 else 0.0
         ln.countdown = ln.start - prev_end >= COUNTDOWN_GAP
 
