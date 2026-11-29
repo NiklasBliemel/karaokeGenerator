@@ -216,9 +216,10 @@ def _word_times(result, tokens: list[str]) -> list[tuple[float, float]]:
 def _realign_collapsed(model, audio, sr: int, tokens: list[str],
                        times: list[tuple[float, float]], language) -> int:
     """Whisper schiebt manchmal mehrere Wörter auf denselben Zeitpunkt (typisch:
-    eine wiederholte letzte Zeile). Solche Stellen werden nur auf dem Audio
-    dahinter noch einmal ausgerichtet – zusammen mit dem Folgewort, das dann
-    meist die Zeit der ganzen Gruppe abbekommen hat."""
+    eine wiederholte Zeile). Der richtige Gesang liegt dann zwischen dem Wort
+    davor und dem Wort danach – je nach Fall vor oder hinter dem Zeitpunkt.
+    Die Gruppe wird deshalb samt Vorgänger- und Folgewort (die meist die Zeit
+    der Gruppe abbekommen haben) nur auf diesem Abschnitt neu ausgerichtet."""
     fixed, i, n = 0, 0, len(tokens)
     while i < n:
         j = i
@@ -227,18 +228,18 @@ def _realign_collapsed(model, audio, sr: int, tokens: list[str],
         if j - i < 2:
             i = max(j, i + 1)
             continue
-        group_end = min(n, j + 1)               # + Folgewort
-        t0 = times[i][0]
-        t1 = times[group_end][0] if group_end < n else len(audio) / sr
+        g0, g1 = max(0, i - 1), min(n, j + 1)  # + Vorgänger- und Folgewort
+        t0 = times[g0][0] if g0 < i else 0.0
+        t1 = times[g1][0] if g1 < n else len(audio) / sr
         if t1 - t0 >= 0.5:
             res = model.align(audio[int(t0 * sr):int(t1 * sr)],
-                              " ".join(tokens[i:group_end]), language=language)
-            new = _word_times(res, tokens[i:group_end])
+                              " ".join(tokens[g0:g1]), language=language)
+            new = _word_times(res, tokens[g0:g1])
             still = sum(e - s < COLLAPSED for s, e in new)
             if still < j - i:
-                times[i:group_end] = [(s + t0, e + t0) for s, e in new]
+                times[g0:g1] = [(s + t0, e + t0) for s, e in new]
                 fixed += j - i - still
-        i = group_end
+        i = g1
     return fixed
 
 
@@ -275,6 +276,7 @@ MIN_WORD = 0.1          # s: Mindestlänge eines Worts nach der Korrektur
 FRAME = 0.02            # s: Auflösung der Lautstärkemessung
 REJOIN_GAP = 1.0        # s: so lange stumme Pause mitten in einer Zeile ist verdächtig
 SQUASHED = 0.2          # s: kürzere Wörter gelten als zusammengequetscht
+GLUED = 0.3             # s: so nah aneinander gelten zwei Wörter als zusammenhängend
 
 
 def fit_to_vocals(words: list[Word], vocals: Path) -> tuple[int, int, int]:
@@ -302,9 +304,25 @@ def fit_to_vocals(words: list[Word], vocals: Path) -> tuple[int, int, int]:
     moved = _move_silent_words(words, quiet)
     # erst nach dem Verschieben: vorher liegt das Nachbarwort oft selbst noch
     # in der Pause, sodass die Lücke zum abgerutschten Wort nicht sichtbar ist
-    rejoined = _fix_stanza_borders(words, quiet) + _rejoin_line_words(words, quiet)
+    rejoined = (_fix_stanza_borders(words, quiet) + _rejoin_line_words(words, quiet)
+                + _claim_free_vocals(words, quiet))
     trimmed |= {id(w) for w in _trim_ends(words, quiet)}
+    _extend_held(words, quiet)
     return rejoined, moved, len(trimmed)
+
+
+def _extend_held(words: list[Word], quiet) -> None:
+    """Wird zwischen zwei Wörtern derselben Zeile weitergesungen, ist das erste
+    Wort gehalten – es reicht bis zum Ende dieses Gesangs (sonst stockt die
+    Einfärbung mitten in der Zeile)."""
+    n = len(quiet)
+    for a, b in zip(words, words[1:]):
+        if a.line_end or b.start - a.end <= GLUED:
+            continue
+        f, f1 = int(a.end / FRAME), min(n, int(b.start / FRAME))
+        while f < f1 and not quiet[f]:
+            f += 1
+        a.end = max(a.end, f * FRAME)
 
 
 def _silent_gap(a: Word, b: Word, quiet) -> float:
@@ -335,12 +353,30 @@ def _spread(group: list[Word], voiced) -> None:
         w.end = (voiced[max(lo, hi - 1)] + 1) * FRAME
 
 
+def _longest_silence(t0: float, t1: float, quiet) -> tuple[float, float, float]:
+    """Längste stille Strecke zwischen t0 und t1: (Länge, Beginn, Ende) in s."""
+    import numpy as np
+
+    f0, f1 = int(t0 / FRAME), min(len(quiet), int(t1 / FRAME))
+    if f1 <= f0:
+        return 0.0, t0, t0
+    q = np.concatenate([[False], quiet[f0:f1], [False]]).astype(int)
+    edges = np.flatnonzero(np.diff(q))
+    if not len(edges):
+        return 0.0, t0, t0
+    starts, ends = edges[::2], edges[1::2]
+    k = int(np.argmax(ends - starts))
+    return (ends[k] - starts[k]) * FRAME, (f0 + starts[k]) * FRAME, (f0 + ends[k]) * FRAME
+
+
 def _fix_stanza_borders(words: list[Word], quiet) -> int:
     """Zwischen zwei Strophen liegt meist die längste Pause der Umgebung. Liegt
     die lange Pause stattdessen in der letzten Zeile der einen bzw. der ersten
     Zeile der nächsten Strophe, sind die Wörter dahinter bzw. davor über die
-    Strophengrenze gerutscht. Sie werden auf den Gesang auf ihrer Seite der
-    Pause verteilt (zusammen mit dem Wort direkt an der Pause)."""
+    Strophengrenze gerutscht. Sie werden – zusammen mit dem Wort direkt an der
+    Pause – auf den Gesang auf ihrer Seite der Pause verteilt. Gemessen wird
+    die längste stille Strecke zwischen zwei Wörtern, auch wenn dazwischen
+    teilweise gesungen wird (der Gesang der abgerutschten Wörter)."""
     import numpy as np
 
     n = len(quiet)
@@ -350,17 +386,18 @@ def _fix_stanza_borders(words: list[Word], quiet) -> int:
         F = L + 1
         if words[L].stanza == words[F].stanza:
             continue
-        border = _silent_gap(words[L], words[F], quiet)
+        border = _longest_silence(words[L].end, words[F].start, quiet)[0]
         # letzte Zeile der alten Strophe: Wörter hinter einer langen Pause?
         j0 = L
         while j0 > 0 and not words[j0 - 1].line_end:
             j0 -= 1
-        gaps = [(_silent_gap(words[j - 1], words[j], quiet), j) for j in range(j0 + 1, L + 1)]
-        g, j = max(gaps, default=(0.0, 0))
+        gaps = [(_longest_silence(words[j - 1].end, words[j].start, quiet), j)
+                for j in range(j0 + 1, L + 1)]
+        (g, sil0, _), j = max(gaps, default=((0.0, 0.0, 0.0), 0))
         if g >= REJOIN_GAP and g > border + 0.5:
             group = words[j - 1:L + 1]          # Wort vor der Pause + abgerutschte
-            f0 = int(group[0].start / FRAME)
-            f1 = min(n, int(np.ceil(words[j - 1].end / FRAME)))
+            t0 = words[j - 2].end if j >= 2 else group[0].start
+            f0, f1 = int(np.ceil(t0 / FRAME)), min(n, int(sil0 / FRAME))
             voiced = np.flatnonzero(~quiet[f0:f1]) + f0
             if len(voiced) >= len(group) * min_frames:
                 _spread(group, voiced)
@@ -370,12 +407,13 @@ def _fix_stanza_borders(words: list[Word], quiet) -> int:
         k1 = F
         while k1 < len(words) - 1 and not words[k1].line_end:
             k1 += 1
-        gaps = [(_silent_gap(words[k], words[k + 1], quiet), k) for k in range(F, k1)]
-        g, k = max(gaps, default=(0.0, 0))
+        gaps = [(_longest_silence(words[k].end, words[k + 1].start, quiet), k)
+                for k in range(F, k1)]
+        (g, _, sil1), k = max(gaps, default=((0.0, 0.0, 0.0), 0))
         if g >= REJOIN_GAP and g > border + 0.5:
             group = words[F:k + 2]              # abgerutschte + Wort nach der Pause
-            f0 = int(words[k + 1].start / FRAME)
-            f1 = min(n, int(np.ceil(group[-1].end / FRAME)))
+            t1 = words[k + 2].start if k + 2 < len(words) else group[-1].end
+            f0, f1 = int(np.ceil(sil1 / FRAME)), min(n, int(t1 / FRAME))
             voiced = np.flatnonzero(~quiet[f0:f1]) + f0
             if len(voiced) >= len(group) * min_frames:
                 _spread(group, voiced)
@@ -426,6 +464,50 @@ def _rejoin_line_words(words: list[Word], quiet) -> int:
             w.start = voiced[lo] * FRAME
             w.end = (voiced[max(lo, hi - 1)] + 1) * FRAME
         fixed += 1
+    return fixed
+
+
+def _claim_free_vocals(words: list[Word], quiet) -> int:
+    """Ein zusammengequetschtes Wort, direkt neben dem Gesang liegt, den kein
+    Wort abdeckt (typisch: erstes Wort einer Zeile klebt am Anfang des zweiten,
+    obwohl davor schon gesungen wird). Das Wort und sein Nachbar auf der
+    anderen Seite werden auf diesen freien Gesang plus den Gesang des Nachbarn
+    verteilt."""
+    import numpy as np
+
+    n = len(quiet)
+    need = round(MIN_WORD / FRAME)
+    fixed = 0
+    for i, w in enumerate(words):
+        if w.end - w.start >= MIN_WORD:
+            continue
+        # freier Gesang direkt davor (bis zum Ende des Vorgängers) …
+        lo = words[i - 1].end if i > 0 else 0.0
+        f0, f1 = int(np.ceil(lo / FRAME)), min(n, int(w.start / FRAME))
+        free = np.flatnonzero(~quiet[f0:f1]) + f0
+        if len(free) >= need and free[-1] >= f1 - 2:
+            free = _longest_run(free)
+            nb = words[i + 1] if i + 1 < len(words) and not w.line_end else None
+            if free[-1] >= f1 - 2 and nb and nb.start - w.end <= GLUED:
+                g0, g1 = free[0], min(n, int(np.ceil(nb.end / FRAME)))
+                voiced = np.flatnonzero(~quiet[g0:g1]) + g0
+                if len(voiced) >= 2 * need:
+                    _spread([w, nb], voiced)
+                    fixed += 1
+                    continue
+        # … oder direkt danach (bis zum Anfang des Nachfolgers)
+        hi = words[i + 1].start if i + 1 < len(words) else n * FRAME
+        f0, f1 = int(np.ceil(w.end / FRAME)), min(n, int(hi / FRAME))
+        free = np.flatnonzero(~quiet[f0:f1]) + f0
+        if len(free) >= need and free[0] <= f0 + 2 and i > 0 and not words[i - 1].line_end:
+            free = _longest_run(free)
+            nb = words[i - 1]
+            if free[0] <= f0 + 2 and w.start - nb.end <= GLUED:
+                g0, g1 = int(nb.start / FRAME), free[-1] + 1
+                voiced = np.flatnonzero(~quiet[g0:g1]) + g0
+                if len(voiced) >= 2 * need:
+                    _spread([nb, w], voiced)
+                    fixed += 1
     return fixed
 
 
