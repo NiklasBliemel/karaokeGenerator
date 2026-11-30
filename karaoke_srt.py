@@ -272,6 +272,7 @@ def align(vocals: Path, lines: list[list[str]], stanzas: list[int], model_name: 
 
 
 SILENCE_DB = 25.0       # so viel leiser als der laute Gesang gilt als Stille
+WEAK_DB = 15.0          # so viel leiser gilt als schwacher Gesang (Hintergrund, Atmen)
 SILENCE_MIN = 0.2       # s: so lange Stille beendet ein Wort
 MIN_WORD = 0.1          # s: Mindestlänge eines Worts nach der Korrektur
 FRAME = 0.02            # s: Auflösung der Lautstärkemessung
@@ -300,12 +301,13 @@ def fit_to_vocals(words: list[Word], vocals: Path) -> tuple[int, int, int]:
     frames = audio[:len(audio) // hop * hop].reshape(-1, hop)
     db = 20 * np.log10(np.sqrt((frames ** 2).mean(1)) + 1e-9)
     quiet = db < np.percentile(db, 95) - SILENCE_DB
+    weak = db < np.percentile(db, 95) - WEAK_DB
 
     trimmed = {id(w) for w in _trim_ends(words, quiet)}
     moved = _move_silent_words(words, quiet)
     # erst nach dem Verschieben: vorher liegt das Nachbarwort oft selbst noch
     # in der Pause, sodass die Lücke zum abgerutschten Wort nicht sichtbar ist
-    rejoined = (_fix_stanza_borders(words, quiet) + _rejoin_line_words(words, quiet)
+    rejoined = (_fix_stanza_borders(words, quiet) + _rejoin_line_words(words, quiet, weak)
                 + _claim_free_vocals(words, quiet))
     trimmed |= {id(w) for w in _trim_ends(words, quiet)}
     _extend_held(words, quiet)
@@ -422,13 +424,33 @@ def _fix_stanza_borders(words: list[Word], quiet) -> int:
     return fixed
 
 
-def _rejoin_line_words(words: list[Word], quiet) -> int:
+def _weak_chain(words: list[Word], i: int, step: int, weak) -> list[Word]:
+    """Wörter derselben Zeile, die (in Richtung step) direkt an words[i] kleben
+    und nur auf schwachem Gesang liegen – Whisper hat sie mit words[i] an die
+    falsche Stelle gelegt."""
+    import numpy as np
+
+    chain, k = [], i
+    while 0 <= k + step < len(words):
+        a, b = sorted((words[k], words[k + step]), key=lambda w: w.start)
+        nb = words[k + step]
+        seg = weak[int(nb.start / FRAME):min(len(weak), int(np.ceil(nb.end / FRAME)))]
+        if a.line_end or b.start - a.end > GLUED or not seg.size or seg.mean() <= 0.5:
+            break
+        chain.append(nb)
+        k += step
+    return chain if step > 0 else chain[::-1]
+
+
+def _rejoin_line_words(words: list[Word], quiet, weak) -> int:
     """Zwei Nachbarwörter derselben Zeile mit einer langen Lücke dazwischen,
     von denen eins zusammengequetscht ist: Whisper hat das gequetschte Wort an
     den falschen Gesang geklebt (typisch: letztes Wort der Zeile sitzt auf dem
     ersten Wort der nächsten Zeile).
       - Lücke stumm: beide Wörter teilen sich den Gesang des intakten Worts.
-      - In der Lücke wird gesungen: das ist der Gesang des gequetschten Worts."""
+      - In der Lücke wird gesungen: das ist der Gesang des gequetschten Worts –
+        und der Wörter, die auf schwachem Gesang daran kleben (z.B. "Wir kommen
+        in" vor "schwarz," in Siamo Tutti, 2:32)."""
     import numpy as np
 
     n = len(quiet)
@@ -443,9 +465,11 @@ def _rejoin_line_words(words: list[Word], quiet) -> int:
         a_sq, b_sq = a.end - a.start < SQUASHED, b.end - b.start < SQUASHED
         if gap.mean() <= 0.5 and a_sq != b_sq:
             voiced = _longest_run(np.flatnonzero(~gap) + int(a.end / FRAME))
-            if len(voiced) >= round(MIN_WORD / FRAME):
-                _spread([b if b_sq else a], voiced)
-                fixed += 1
+            group = ([b] + _weak_chain(words, i + 1, 1, weak) if b_sq
+                     else _weak_chain(words, i, -1, weak) + [a])
+            if len(voiced) >= len(group) * round(MIN_WORD / FRAME):
+                _spread(group, voiced)
+                fixed += len(group)
             continue
         if gap.mean() < 0.8:
             continue
