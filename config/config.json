@@ -15,5 +15,6 @@
     },
     "max_line_num" : 2,
     "video_brightness" : 0.5,
-    "audio" : "instrumental"
+    "audio" : "instrumental",
+    "end_of_line" : "&"
 }

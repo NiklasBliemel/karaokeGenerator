@@ -2,12 +2,12 @@
 karaoke_overlay.py – rendert aus den Wortzeiten das fertige Karaoke-Video
 (karaoke_video.mp4): abgedunkeltes Originalvideo + Karaoke-Text + Instrumental.
 
-Gestaltung kommt aus content/content.json:
+Gestaltung kommt aus config/config.json:
   colors.text_main    Textfarbe vor dem Singen
   colors.text_accent  Kontur
   colors.coloring     Textfarbe beim/nach dem Singen (fließende Füllung)
   colors.FX1 / FX2    Zusatzelemente (Countdown-Punkte: Füllung / Kontur)
-  font                Dateiname (ohne Endung) in content/ oder Systemschrift
+  font                Dateiname (ohne Endung) in config/ oder Systemschrift
   size                Schriftgröße in px bei 1080p (wird mit der Auflösung skaliert)
                       oder "default"
   position.x / y1 / y2  Prozent: x von links, y von unten (y1 = obere, y2 = untere Zeile)
@@ -115,10 +115,10 @@ FALLBACK_FONTS = ("Arial Black", "Arial Bold", "Helvetica",          # Windows /
                   "Arial", "DejaVu Sans")
 
 
-def _font_dirs(content_dir: Path) -> list[Path]:
-    """content/ zuerst, dann Benutzer- und Systemschriften (Windows/macOS/Linux)."""
+def _font_dirs(config_dir: Path) -> list[Path]:
+    """config/ zuerst, dann Benutzer- und Systemschriften (Windows/macOS/Linux)."""
     home = Path.home()
-    dirs = [content_dir,
+    dirs = [config_dir,
             # Windows (pro Benutzer installierte Schriften liegen in LOCALAPPDATA)
             Path(os.environ.get("LOCALAPPDATA", home / "AppData/Local")) / "Microsoft/Windows/Fonts",
             Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts",
@@ -129,13 +129,13 @@ def _font_dirs(content_dir: Path) -> list[Path]:
     return [d for d in dirs if d.is_dir()]
 
 
-def find_font(name: str, content_dir: Path) -> str | None:
+def find_font(name: str, config_dir: Path) -> str | None:
     """Sucht eine Schrift per Datei- oder Familienname, z.B. "Anton" findet
     Anton-Regular.ttf. Bevorzugt den Regular-Schnitt."""
     if not name:
         return None
     key = re.sub(r"[\s_-]", "", name).lower()
-    files = [f for d in _font_dirs(content_dir) for f in d.rglob("*")
+    files = [f for d in _font_dirs(config_dir) for f in d.rglob("*")
              if f.suffix.lower() in FONT_EXTS]
 
     def norm(s: str) -> str:
@@ -411,7 +411,7 @@ def render_video(words, out: Path, style_path: Path, media: Path,
         src = ["-i", str(media)]
     else:
         src = ["-f", "lavfi", "-i", f"color=c=black:s={W}x{H}:r={rate}:d={duration}"]
-    # Tonspur: Instrumental (Standard) oder Originalton laut content.json
+    # Tonspur: Instrumental (Standard) oder Originalton laut config.json
     if audio is not None and style.audio != "original":
         audio_in, audio_map = ["-i", str(audio)], ["-map", "2:a"]
     elif info["has_video"]:

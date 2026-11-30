@@ -8,7 +8,7 @@ Pipeline:
   2. RoFormer/Demucs : Gesang vom Instrumental trennen
   3. stable-ts   : Forced Alignment – die bekannten Lyrics werden direkt an die
                    Gesangsspur angelegt (keine fehleranfällige Transkription)
-  4. SRT-Export  : ein Eintrag pro Wort, am Zeilenende wird ein Marker ("?") angehängt
+  4. SRT-Export  : ein Eintrag pro Wort, am Zeilenende wird ein Marker (Standard "&") angehängt
   5. Video       : abgedunkeltes Originalvideo + Karaoke-Text + Instrumental
 
 Beispiel (Lyrics liegen in lyrics/keine_arbeit_ohne_lohn.txt):
@@ -19,7 +19,7 @@ Ergebnis in work/keine_arbeit_ohne_lohn/ (bei erneutem Lauf …_v2, _v3, …):
   keine_arbeit_ohne_lohn.srt   Wortgenaue Untertitel
   vocals.wav                   Gesang
   instrumental.wav             Musik ohne Gesang
-  karaoke_video.mp4            Fertiges Karaoke-Video – Stil: content/content.json
+  karaoke_video.mp4            Fertiges Karaoke-Video – Stil: config/config.json
 """
 
 from __future__ import annotations
@@ -36,7 +36,8 @@ from pathlib import Path
 SAMPLE_RATE = 44100
 BASE_DIR = Path(__file__).resolve().parent
 LYRICS_DIR = BASE_DIR / "lyrics"
-STYLE_FILE = BASE_DIR / "content" / "content.json"
+STYLE_FILE = BASE_DIR / "config" / "config.json"
+DEFAULT_END_OF_LINE = "&"   # Zeilenende-Marker in der SRT, falls config.json keinen nennt
 SOURCE_FILE = ".source"     # gemerkte Quelle (URL/Pfad) im Ergebnisordner
 
 
@@ -606,6 +607,17 @@ def fmt(t: float) -> str:
     return f"{h:02d}:{m:02d}:{s:02d},{ms:03d}"
 
 
+def end_of_line(config: Path) -> str:
+    """Zeilenende-Marker aus config.json ("end_of_line"), sonst Standard."""
+    import json
+
+    try:
+        cfg = json.loads(config.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return DEFAULT_END_OF_LINE
+    return str(cfg.get("end_of_line", DEFAULT_END_OF_LINE))
+
+
 def write_srt(words: list[Word], out: Path, marker: str, offset: float,
               fill_gaps: float, strip_punct: bool = False) -> None:
     print(f"[4/5] Schreibe {out}")
@@ -670,7 +682,9 @@ def main() -> None:
     p.add_argument("-l", "--language", help="Sprachcode, z.B. de oder en (Standard: automatisch)")
     p.add_argument("-m", "--model", default="medium",
                    help="Whisper-Modell: tiny/base/small/medium/large-v3 (Standard: medium)")
-    p.add_argument("--marker", default="?", help='Zeilenende-Marker (Standard: "?")')
+    p.add_argument("--marker", default=None,
+                   help='Zeilenende-Marker in der SRT (Standard: "end_of_line" aus '
+                        f'config/config.json, sonst "{DEFAULT_END_OF_LINE}")')
     p.add_argument("--offset", type=float, default=0.0, help="Globale Zeitverschiebung in Sekunden")
     p.add_argument("--fill-gaps", type=float, default=0.3,
                    help="Lücken bis zu X s zwischen Wörtern schließen (0 = aus)")
@@ -685,7 +699,7 @@ def main() -> None:
     p.add_argument("--no-video", action="store_true",
                    help="Kein karaoke_video.mp4 rendern")
     p.add_argument("--style", type=Path, default=STYLE_FILE,
-                   help="Stil-Datei für das Video (Standard: content/content.json)")
+                   help="Konfigurationsdatei (Standard: config/config.json)")
     p.add_argument("--reuse", action="store_true",
                    help="Neuesten vorhandenen Ordner wiederverwenden statt _vN anzulegen "
                         "(überspringt die Trennung, z.B. für neuen Stil oder --offset)")
@@ -749,7 +763,8 @@ def main() -> None:
                   f"zurückgeholt, {moved} Wörter aus Pausen verschoben, "
                   f"{trimmed} Wortenden gekürzt")
         out = args.output or workdir / f"{workdir.name}.srt"
-        write_srt(words, out, args.marker, args.offset, args.fill_gaps, args.strip_punct)
+        marker = args.marker if args.marker is not None else end_of_line(args.style)
+        write_srt(words, out, marker, args.offset, args.fill_gaps, args.strip_punct)
 
         if not args.no_video:
             import dataclasses

@@ -1,6 +1,6 @@
 # Karaoke Generator
 
-Erzeugt aus einem YouTube-Link (oder einer Video-/Audiodatei) und einer Lyrics-Datei ein **fertiges Karaoke-Video** – abgedunkeltes Originalvideo, Instrumental als Ton, Text färbt sich im Gesangstempo ein. Zusätzlich entsteht eine **wortgenaue SRT-Datei** (ein Eintrag pro Wort, `?` am Zeilenende).
+Erzeugt aus einem YouTube-Link (oder einer Video-/Audiodatei) und einer Lyrics-Datei ein **fertiges Karaoke-Video** – abgedunkeltes Originalvideo, Instrumental als Ton, Text färbt sich im Gesangstempo ein. Zusätzlich entsteht eine **wortgenaue SRT-Datei** (ein Eintrag pro Wort, `&` am Zeilenende – einstellbar).
 
 ## Funktionsweise
 
@@ -8,7 +8,7 @@ Erzeugt aus einem YouTube-Link (oder einer Video-/Audiodatei) und einer Lyrics-D
 2. **BS-RoFormer** (mit NVIDIA-GPU) bzw. **Demucs** (ohne GPU) trennt Gesang und Instrumental
 3. **stable-ts / Whisper** legt die Lyrics per *Forced Alignment* an die Gesangsspur an – der Text wird also nicht transkribiert, sondern nur zeitlich eingeordnet
 4. Ausgabe als SRT
-5. **Karaoke-Video**: ffmpeg dunkelt das Video ab und legt den Karaoke-Text darüber (Stil aus `content/content.json`). Kodiert wird mit der Grafikkarte, wenn möglich (NVIDIA NVENC bzw. Apple VideoToolbox), sonst mit x264.
+5. **Karaoke-Video**: ffmpeg dunkelt das Video ab und legt den Karaoke-Text darüber (Stil aus `config/config.json`). Kodiert wird mit der Grafikkarte, wenn möglich (NVIDIA NVENC bzw. Apple VideoToolbox), sonst mit x264.
 
 Alles läuft lokal und kostenlos.
 
@@ -99,7 +99,7 @@ Download und Original-Audio sind nur Zwischenschritte und werden am Ende gelösc
 | `--offset 0.2` | alle Zeiten um 0,2 s verschieben (negativ = früher) |
 | `--strip-punct` | Satzzeichen entfernen (`Krieg!?` → `Krieg?`) |
 | `-m large-v3` | genaueres, langsameres Whisper-Modell (Standard: `medium`) |
-| `--marker "¶"` | anderer Zeilenende-Marker statt `?` |
+| `--marker "¶"` | anderer Zeilenende-Marker für diesen Lauf (Standard: `end_of_line` aus `config/config.json`) |
 | `--device cpu` | GPU nicht nutzen (Standard: automatisch) |
 | `--separator roformer` / `demucs` | Trennverfahren erzwingen (Standard: GPU → roformer, sonst demucs) |
 | `--no-separate` | Gesangstrennung überspringen |
@@ -110,9 +110,9 @@ Alle Optionen: `uv run karaoke_srt.py --help`
 
 ### Karaoke-Video gestalten
 
-`content/content.json` legt das Aussehen fest.
+`config/config.json` legt das Aussehen und den Zeilenende-Marker fest.
 
-**Schrift:** Standard ist **Anton** (kostenlos: [fonts.google.com/specimen/Anton](https://fonts.google.com/specimen/Anton)). Eine Schrift wird gefunden, wenn sie auf dem Rechner installiert ist oder ihre `.ttf`/`.otf`-Datei in `content/` liegt. Schriftdateien in `content/` bleiben lokal und werden nicht mit GitHub geteilt. Fehlt die Schrift, wird Arial Black verwendet, unter Linux DejaVu Sans Bold (Hinweis in der Ausgabe).
+**Schrift:** Standard ist **Anton** (kostenlos: [fonts.google.com/specimen/Anton](https://fonts.google.com/specimen/Anton)). Eine Schrift wird gefunden, wenn sie auf dem Rechner installiert ist oder ihre `.ttf`/`.otf`-Datei in `config/` liegt. Schriftdateien in `config/` bleiben lokal und werden nicht mit GitHub geteilt. Fehlt die Schrift, wird Arial Black verwendet, unter Linux DejaVu Sans Bold (Hinweis in der Ausgabe).
 
 Anton unter Linux für den eigenen Benutzer installieren:
 
@@ -130,12 +130,13 @@ curl -L -o ~/.local/share/fonts/Anton-Regular.ttf https://github.com/google/font
         "FX1": "9B62FF",           // Countdown-Punkte
         "FX2": "3D1382"            // Kontur der Countdown-Punkte
     },
-    "font": "Anton",                // Schriftname: installierte Schrift oder Datei in content/
+    "font": "Anton",                // Schriftname: installierte Schrift oder Datei in config/
     "size": "default",             // Schriftgröße in px bei 1080p, "default" = 72
     "position": { "x": "50", "y1": "30", "y2": "20" },  // % von links / von unten
     "max_line_num": 2,              // gleichzeitig sichtbare Zeilen
     "video_brightness": 0.5,        // Helligkeit des Videos: 1 = unverändert, 0 = schwarz
-    "audio": "instrumental"         // Tonspur: "instrumental" oder "original"
+    "audio": "instrumental",        // Tonspur: "instrumental" oder "original"
+    "end_of_line": "&"              // Marker am Zeilenende in der SRT-Datei
 }
 ```
 
