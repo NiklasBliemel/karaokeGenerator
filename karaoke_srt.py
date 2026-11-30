@@ -131,9 +131,23 @@ def _separate_demucs(audio: Path, workdir: Path, device: str) -> None:
     print("[2/5] Trenne Gesang mit Demucs (htdemucs) …")
     import numpy as np
     import soundfile as sf
+    import types
+
     import torch
+    import tqdm
+    import demucs.apply
     from demucs.apply import apply_model
     from demucs.pretrained import get_model
+
+    # Demucs erzwingt einen 120 Zeichen breiten Ladebalken. In schmaleren
+    # Terminals bricht er um und jede Aktualisierung landet in einer neuen
+    # Zeile – stattdessen an die tatsächliche Fensterbreite anpassen.
+    class _FitBar(tqdm.tqdm):
+        def __init__(self, *a, **kw):
+            kw.pop("ncols", None)
+            super().__init__(*a, dynamic_ncols=True, **kw)
+
+    demucs.apply.tqdm = types.SimpleNamespace(tqdm=_FitBar)
 
     model = get_model("htdemucs")
     model.eval()
