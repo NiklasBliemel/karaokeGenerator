@@ -11,7 +11,14 @@
   <div class="wrap">
     <div class="head">
       <h1>Karaoke Generator</h1>
+      <span class="spacer"></span>
       <a class="button primary" href="/new">+ Neuer Song</a>
+      <button id="btn-quit" title="Programm beenden">Beenden</button>
+    </div>
+    <div id="bye" class="card bye" hidden>
+      <strong>Karaoke Generator wurde beendet.</strong>
+      <span class="muted">Dieses Fenster kann geschlossen werden. Neu starten über die App oder
+        <code>uv run karaoke.py ui</code>.</span>
     </div>
     <div id="jobs-box" class="card jobs" hidden><ul class="songs" id="jobs"></ul></div>
     <p class="muted">Songs in <code>work/</code> – zum Prüfen und Nachbessern der Wortzeiten öffnen.</p>
@@ -65,6 +72,20 @@
       if (jobs.length) setTimeout(showJobs, 2000);
     }
     showJobs();
+
+    document.getElementById("btn-quit").onclick = async () => {
+      const jobs = await fetch("/api/jobs").then(r => r.json()).catch(() => []);
+      const q = jobs.length
+        ? `Es läuft noch ${jobs.length === 1 ? "ein Job" : jobs.length + " Jobs"} (${jobs.map(j => j.project).join(", ")}). ` +
+          "Beim Beenden wird er abgebrochen. Trotzdem beenden?"
+        : "Karaoke Generator beenden?";
+      if (!confirm(q)) return;
+      try { await fetch("/api/shutdown", { method: "POST" }); } catch {}
+      for (const el of document.querySelectorAll(".wrap > :not(#bye)")) el.hidden = true;
+      document.getElementById("bye").hidden = false;
+      document.title = "Beendet – Karaoke Generator";
+      setTimeout(() => window.close(), 300);   // klappt nur bei selbst geöffneten Fenstern
+    };
   </script>
 </body>
 </html>

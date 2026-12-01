@@ -74,6 +74,16 @@ uv run karaoke.py ui
 2. Download, Gesangstrennung und Ausrichtung laufen im Hintergrund mit Fortschrittsanzeige (die Seite darf geschlossen werden). Danach öffnet sich der Editor.
 3. Wortzeiten prüfen und nachbessern (siehe [Editor](#editor-wortzeiten-prüfen-und-nachbessern)) → **Video rendern** → Download.
 
+**Beenden** (oben rechts auf der Startseite) beendet das Programm.
+
+**Als App auf dem Mac:** einmalig
+
+```
+bash mac/make_app.sh
+```
+
+ausführen. Das legt `Karaoke Generator.app` in `~/Applications` an (Start per Doppelklick, Spotlight oder Launchpad). Ein eigenes Icon als `config/app_icon.png` ablegen (bleibt lokal), sonst bekommt die App das Standard-Icon. Solange das Programm läuft, steht die App im Dock: Klick aufs Symbol öffnet den Browser erneut, „Beenden“ im Dock oder der Knopf in der Oberfläche beendet es. Protokoll: `~/Library/Logs/KaraokeGenerator.log`. Wird der Projektordner verschoben, das Skript erneut ausführen.
+
 Hochgeladene Dateien landen als `source.*` im Song-Ordner (der Browser kann auf einem anderen Rechner laufen), die Lyrics zusätzlich als `lyrics/<Name>.txt`. Die Sprache wird automatisch erkannt; unter „Erweitert“ lassen sich Sprache und Whisper-Modell festlegen.
 
 ### Im Terminal

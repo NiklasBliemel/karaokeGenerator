@@ -495,7 +495,25 @@ def _prepare_job(job: dict, folder: Path, name: str, source: str, upload: str | 
         _capture.pop(tid, None)
 
 
+# --------------------------------------------------------------------------- #
+# Beenden (Knopf auf der Startseite)
+# --------------------------------------------------------------------------- #
+_server = None
+
+
+@app.post("/api/shutdown")
+def shutdown():
+    """Beendet das Programm. Laufende Jobs werden dabei abgebrochen."""
+    if _server is None:
+        raise HTTPException(400, "Server nicht über 'ui' gestartet")
+    print("Beendet über die Oberfläche.")
+    threading.Timer(0.3, lambda: setattr(_server, "should_exit", True)).start()
+    return {"ok": True}
+
+
 def serve(host: str = "127.0.0.1", port: int = 8000) -> None:
     import uvicorn
 
-    uvicorn.run(app, host=host, port=port, log_level="warning")
+    global _server
+    _server = uvicorn.Server(uvicorn.Config(app, host=host, port=port, log_level="warning"))
+    _server.run()
