@@ -9,9 +9,12 @@
 </head>
 <body>
   <div class="wrap">
-    <h1>Karaoke Generator</h1>
-    <p class="muted">Songs in <code>work/</code> – zum Prüfen und Nachbessern der Wortzeiten öffnen.
-      Neue Songs vorerst im Terminal mit <code>uv run karaoke.py prepare …</code> anlegen.</p>
+    <div class="head">
+      <h1>Karaoke Generator</h1>
+      <a class="button primary" href="/new">+ Neuer Song</a>
+    </div>
+    <div id="jobs-box" class="card jobs" hidden><ul class="songs" id="jobs"></ul></div>
+    <p class="muted">Songs in <code>work/</code> – zum Prüfen und Nachbessern der Wortzeiten öffnen.</p>
     <div class="card"><ul class="songs" id="songs"><li class="muted">Lade …</li></ul></div>
   </div>
   <script>
@@ -40,6 +43,28 @@
         ul.append(li);
       }
     }).catch(e => { document.getElementById("songs").innerHTML = '<li>Fehler: ' + e + '</li>'; });
+
+    // Laufende Vorbereitungen/Renderjobs
+    async function showJobs() {
+      const jobs = await fetch("/api/jobs").then(r => r.json()).catch(() => []);
+      const ul = document.getElementById("jobs");
+      document.getElementById("jobs-box").hidden = !jobs.length;
+      ul.innerHTML = "";
+      for (const j of jobs) {
+        const li = document.createElement("li");
+        const a = document.createElement("a");
+        a.className = "name";
+        a.href = j.kind === "prepare" ? "/new?job=" + j.id : "/edit/" + encodeURIComponent(j.project);
+        a.textContent = j.project;
+        const msg = document.createElement("span");
+        msg.className = "muted";
+        msg.textContent = (j.kind === "prepare" ? "Vorbereitung: " : "") +
+          (j.status === "waiting" ? "wartet …" : j.message) + " " + Math.round(j.progress * 100) + " %";
+        li.append(a, msg); ul.append(li);
+      }
+      if (jobs.length) setTimeout(showJobs, 2000);
+    }
+    showJobs();
   </script>
 </body>
 </html>

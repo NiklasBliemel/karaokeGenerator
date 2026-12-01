@@ -49,12 +49,16 @@ def fetch_media(source: str, tmp: Path) -> Path:
         return local.resolve()
     media = tmp / "video.mp4"
     print("Lade Video mit yt-dlp …")
-    subprocess.run(
-        [sys.executable, "-m", "yt_dlp", "--no-playlist", "--quiet", "--progress",
-         "-f", "bv*+ba/b", "-S", "vcodec:h264,ext:mp4:m4a",
-         "--merge-output-format", "mp4", "-o", str(media), source],
-        check=True,
-    )
+    try:
+        subprocess.run(
+            [sys.executable, "-m", "yt_dlp", "--no-playlist", "--quiet", "--progress",
+             "-f", "bv*+ba/b", "-S", "vcodec:h264,ext:mp4:m4a",
+             "--merge-output-format", "mp4", "-o", str(media), source],
+            check=True,
+        )
+    except subprocess.CalledProcessError:
+        raise RuntimeError("yt-dlp konnte das Video nicht laden – Link prüfen "
+                           "(Details in der Terminal-Ausgabe)") from None
     if not media.exists():
         raise RuntimeError("yt-dlp hat kein Video erzeugt – URL prüfen")
     return media

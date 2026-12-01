@@ -35,7 +35,7 @@ def temp_dir(folder: Path):
 
 def _remembered_source(folder: Path) -> str | None:
     if (folder / PROJECT_FILE).exists():
-        return Project.load(folder).source
+        return Project.load(folder).source_path()
     f = folder / LEGACY_SOURCE_FILE
     return f.read_text(encoding="utf-8").strip() if f.exists() else None
 
@@ -63,7 +63,10 @@ def prepare(source: str | None, lyrics_text: str, folder: Path, *, tmp: Path,
     print(f"Gerät: {device_name(device)}")
     if model == "auto":
         model = "medium"
-    proj = Project(folder=folder, source=source, lyrics=lyrics_text, language=language)
+    stored = source                         # Datei im Song-Ordner: relativ merken
+    if Path(source).is_file() and Path(source).resolve().parent == folder.resolve():
+        stored = Path(source).name
+    proj = Project(folder=folder, source=stored, lyrics=lyrics_text, language=language)
 
     print("[1/3] Quelle")
     media = fetch_media(source, tmp)
@@ -77,7 +80,7 @@ def prepare(source: str | None, lyrics_text: str, folder: Path, *, tmp: Path,
         separate_vocals(extract_audio(media, tmp), folder, device, separator)
         vocals = proj.vocals
     print("[3/3] Ausrichtung")
-    words = align(vocals, lines, stanzas, model, language, device)
+    words, proj.language = align(vocals, lines, stanzas, model, language, device)
     if not no_separate:                     # im vollen Mix gibt es keine Gesangspausen
         rejoined, moved, trimmed = fit_to_vocals(words, vocals)
         print(f"  Korrektur anhand der Gesangsspur: {rejoined} abgerutschte Wörter "
@@ -102,7 +105,7 @@ def render(proj: Project, *, media: Path | None = None, tmp: Path, offset=0.0,
     if media is None:
         if not proj.source:
             raise SystemExit("Projekt kennt keine Quelle – Video/Audio kann nicht geladen werden")
-        media = fetch_media(proj.source, tmp)
+        media = fetch_media(proj.source_path(), tmp)
     words = [dataclasses.replace(w, start=w.start + offset, end=w.end + offset)
              for w in proj.words]
     render_video(words, proj.video_path, config, media,

@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Neuer Song – Karaoke Generator</title>
+  <link rel="icon" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/new.css">
+</head>
+<body>
+  <div class="wrap narrow">
+    <p><a href="/" class="muted back">← Songs</a></p>
+    <h1>Neuer Song</h1>
+
+    <form id="form" class="stack">
+      <section class="card pad">
+        <h2>1 · Quelle</h2>
+        <div class="seg" role="tablist">
+          <label><input type="radio" name="kind" value="url" checked> YouTube-Link</label>
+          <label><input type="radio" name="kind" value="file"> Video-/Audiodatei</label>
+        </div>
+        <div id="src-url">
+          <input id="url" type="url" placeholder="https://youtu.be/…" autocomplete="off">
+        </div>
+        <div id="src-file" hidden>
+          <input id="file" type="file" accept="video/*,audio/*,.mkv,.webm,.flac,.m4a">
+          <p class="muted small">Die Datei wird zum Rechner hochgeladen, auf dem das Programm läuft,
+            und im Song-Ordner als <code>source.*</code> gespeichert.</p>
+        </div>
+      </section>
+
+      <section class="card pad">
+        <h2>2 · Name</h2>
+        <input id="name" placeholder="z. B. der_pfahl" autocomplete="off">
+        <p class="muted small" id="name-hint">Wird zum Ordnernamen in <code>work/</code>
+          (gibt es ihn schon, entsteht <code>_v2</code>, <code>_v3</code> …).</p>
+      </section>
+
+      <section class="card pad">
+        <h2>3 · Lyrics</h2>
+        <div class="row">
+          <select id="lyrics-file"><option value="">Aus lyrics/ laden …</option></select>
+          <span class="spacer"></span>
+          <span id="lyrics-stats" class="muted small"></span>
+        </div>
+        <textarea id="lyrics" rows="18" spellcheck="false"
+          placeholder="Eine Zeile pro Vers.&#10;Leerzeile = neue Strophe.&#10;&#10;[Refrain] und ähnliche Markierungen werden ignoriert."></textarea>
+        <p class="muted small">Wird auch als <code>lyrics/&lt;Name&gt;.txt</code> gespeichert.</p>
+      </section>
+
+      <details class="card pad">
+        <summary>Erweitert</summary>
+        <div class="grid2">
+          <label>Sprache
+            <input id="language" list="langs" placeholder="automatisch" size="12">
+            <datalist id="langs">
+              <option value="de">Deutsch</option><option value="en">Englisch</option>
+              <option value="it">Italienisch</option><option value="fr">Französisch</option>
+              <option value="es">Spanisch</option><option value="ru">Russisch</option>
+            </datalist>
+          </label>
+          <label>Whisper-Modell
+            <select id="model">
+              <option value="auto">medium (Standard)</option>
+              <option value="small">small – schneller, ungenauer</option>
+              <option value="large-v3">large-v3 – langsamer, braucht viel Speicher</option>
+            </select>
+          </label>
+        </div>
+      </details>
+
+      <p id="form-error" class="error" hidden></p>
+      <div class="row">
+        <button id="btn-start" type="submit" class="primary big">Start</button>
+        <span class="muted small">Download, Gesangstrennung und Ausrichtung – dauert je nach Rechner
+          einige Minuten. Danach öffnet sich der Editor.</span>
+      </div>
+    </form>
+
+    <section id="progress" class="card pad stack" hidden>
+      <h2 id="pg-title">Vorbereitung</h2>
+      <ol class="steps" id="steps">
+        <li data-step="0">Datei hochladen</li>
+        <li data-step="1">Quelle laden</li>
+        <li data-step="2">Gesang trennen</li>
+        <li data-step="3">Wörter ausrichten</li>
+      </ol>
+      <div class="progress wide"><div id="pg-bar"></div></div>
+      <div id="pg-msg"></div>
+      <div id="pg-detail" class="muted small mono"></div>
+      <p id="pg-error" class="error" hidden></p>
+      <div class="row">
+        <a id="pg-open" class="button primary" hidden>Im Editor öffnen</a>
+        <button id="pg-retry" hidden>Zurück zum Formular</button>
+        <span class="muted small" id="pg-note">Du kannst diese Seite schließen – die Vorbereitung läuft weiter
+          und erscheint danach in der Song-Liste.</span>
+      </div>
+      <details><summary class="muted small">Protokoll</summary><pre id="pg-log" class="log"></pre></details>
+    </section>
+  </div>
+  <script src="/static/new.js"></script>
+</body>
+</html>

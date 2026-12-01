@@ -1,4 +1,5 @@
-"""Web-Oberfläche: Song-Liste, Editor für die Wortzeiten, Rendern mit Download.
+"""Web-Oberfläche: neuen Song anlegen, Song-Liste, Editor für die Wortzeiten,
+Rendern mit Download.
 
 Start:  uv run karaoke.py ui            (nur auf diesem Rechner erreichbar)
         uv run karaoke.py ui --lan      (auch von anderen Rechnern im Heimnetz)
@@ -6,17 +7,21 @@ Start:  uv run karaoke.py ui            (nur auf diesem Rechner erreichbar)
 
 from __future__ import annotations
 
+import re
+import shutil
+import subprocess
+import sys
 import threading
 import time
 import uuid
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from ..paths import CONFIG_FILE, WORK_DIR, load_config
+from ..paths import CONFIG_FILE, LYRICS_DIR, WORK_DIR, load_config, pick_workdir
 from ..project import PROJECT_FILE, Project
 
 STATIC = Path(__file__).parent / "static"
@@ -51,6 +56,11 @@ def _project(name: str) -> Project:
 @app.get("/")
 def index():
     return FileResponse(STATIC / "index.html")
+
+
+@app.get("/new")
+def new_page():
+    return FileResponse(STATIC / "new.html")
 
 
 @app.get("/edit/{name}")
@@ -211,11 +221,16 @@ def start_render(name: str):
         for job in _jobs.values():
             if job["project"] == name and job["status"] == "running":
                 return job
-        job = {"id": uuid.uuid4().hex[:8], "project": name, "status": "running",
+        job = {"id": uuid.uuid4().hex[:8], "kind": "render", "project": name, "status": "running",
                "progress": 0.0, "message": "Starte …", "error": None}
         _jobs[job["id"]] = job
     threading.Thread(target=_render_job, args=(job, proj), daemon=True).start()
     return job
+
+
+@app.get("/api/jobs")
+def list_jobs():
+    return [j for j in _jobs.values() if j["status"] in ("waiting", "running")]
 
 
 @app.get("/api/jobs/{job_id}")
@@ -241,6 +256,243 @@ def _render_job(job: dict, proj: Project) -> None:
     except BaseException as exc:        # auch SystemExit aus render()
         job.update(status="error", error=str(exc) or exc.__class__.__name__,
                    message="Fehler beim Rendern")
+
+
+# --------------------------------------------------------------------------- #
+# Neuer Song: Lyrics, Upload, Vorbereitung (Download, Trennung, Ausrichtung)
+# --------------------------------------------------------------------------- #
+UPLOADS = WORK_DIR / "_uploads"
+_prepare_lock = threading.Lock()        # Trennung/Ausrichtung brauchen viel RAM/GPU
+_capture: dict[int, object] = {}        # Thread-ID → Log des Jobs
+
+
+@app.get("/api/lyrics")
+def list_lyrics():
+    return sorted(p.stem for p in LYRICS_DIR.glob("*.txt"))
+
+
+@app.get("/api/lyrics/{name}")
+def get_lyrics(name: str):
+    from ..lyrics import read_lyrics_text
+
+    path = (LYRICS_DIR / f"{name}.txt").resolve()
+    if path.parent != LYRICS_DIR.resolve() or not path.is_file():
+        raise HTTPException(404)
+    return {"name": name, "text": read_lyrics_text(path)}
+
+
+@app.get("/api/title")
+def video_title(url: str):
+    """Titel eines YouTube-Videos – als Vorschlag für den Song-Namen."""
+    if not re.match(r"https?://", url):
+        raise HTTPException(400, "Keine URL")
+    try:
+        out = subprocess.run(
+            [sys.executable, "-m", "yt_dlp", "--no-playlist", "--skip-download",
+             "--no-warnings", "--print", "title", url],
+            capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        raise HTTPException(504, "Zeitüberschreitung")
+    title = out.stdout.strip().splitlines()[0] if out.stdout.strip() else ""
+    if not title:
+        raise HTTPException(400, "Kein Titel gefunden")
+    return {"title": title}
+
+
+@app.put("/api/uploads/{filename}")
+async def upload(filename: str, request: Request):
+    """Video-/Audiodatei vom Browser (kann ein anderer Rechner sein) speichern."""
+    safe = re.sub(r"[^\w.\-]+", "_", Path(filename).name).lstrip(".") or "datei"
+    uid = uuid.uuid4().hex[:12]
+    folder = UPLOADS / uid
+    folder.mkdir(parents=True)
+    size = 0
+    with open(folder / safe, "wb") as f:
+        async for chunk in request.stream():
+            f.write(chunk)
+            size += len(chunk)
+    if not size:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise HTTPException(400, "Leere Datei")
+    return {"id": uid, "filename": safe, "size": size}
+
+
+def _upload_file(uid: str) -> Path:
+    if not re.fullmatch(r"[0-9a-f]{12}", uid):
+        raise HTTPException(400, "Ungültige Upload-ID")
+    files = list((UPLOADS / uid).glob("*"))
+    if not files:
+        raise HTTPException(404, "Hochgeladene Datei nicht mehr vorhanden – bitte erneut wählen")
+    return files[0]
+
+
+def _cleanup_uploads(keep: str | None, max_age: float = 24 * 3600) -> None:
+    """Liegengebliebene Uploads (z.B. nach einem Fehler) nach einem Tag löschen."""
+    if not UPLOADS.is_dir():
+        return
+    for d in UPLOADS.iterdir():
+        if d.name != keep and time.time() - d.stat().st_mtime > max_age:
+            shutil.rmtree(d, ignore_errors=True)
+
+
+def safe_name(name: str) -> str:
+    """Ordnername: Leerzeichen → _, nur Buchstaben/Ziffern/_/-."""
+    name = re.sub(r"\s+", "_", name.strip())
+    name = re.sub(r"[^\w\-]+", "", name).strip("_-.")
+    return name[:80]
+
+
+class PrepareIn(BaseModel):
+    name: str
+    lyrics: str
+    url: str | None = None          # YouTube-Link (oder Pfad auf dem Server)
+    upload: str | None = None       # ID aus /api/uploads
+    language: str | None = None
+    model: str = "auto"
+
+
+@app.post("/api/prepare")
+def start_prepare(body: PrepareIn):
+    from ..lyrics import parse_lyrics
+
+    name = safe_name(body.name)
+    if not name:
+        raise HTTPException(400, "Bitte einen Song-Namen angeben")
+    try:
+        lines, _ = parse_lyrics(body.lyrics)
+    except ValueError:
+        raise HTTPException(400, "Bitte Lyrics eingeben")
+    if body.upload:
+        source = str(_upload_file(body.upload))
+    elif body.url and body.url.strip():
+        source = body.url.strip()
+        if not re.match(r"https?://", source) and not Path(source).expanduser().is_file():
+            raise HTTPException(400, "Weder ein Link (https://…) noch eine Datei auf dem Server")
+    else:
+        raise HTTPException(400, "Bitte einen YouTube-Link angeben oder eine Datei wählen")
+    if body.model not in ("auto", "tiny", "base", "small", "medium", "large-v3"):
+        raise HTTPException(400, "Unbekanntes Whisper-Modell")
+    language = (body.language or "").strip() or None
+    _cleanup_uploads(keep=body.upload)
+
+    with _lock:
+        folder = pick_workdir(name, reuse=False)
+        folder.mkdir(parents=True)          # Namen sofort reservieren
+        job = {"id": uuid.uuid4().hex[:8], "kind": "prepare", "project": folder.name,
+               "status": "waiting", "progress": 0.0, "step": 0,
+               "message": "Wartet …", "detail": "", "log": [], "error": None}
+        _jobs[job["id"]] = job
+    _install_router()
+    threading.Thread(target=_prepare_job,
+                     args=(job, folder, name, source, body.upload, body.lyrics, language, body.model),
+                     daemon=True).start()
+    return job
+
+
+STEPS = {1: (0.0, 0.1), 2: (0.1, 0.6), 3: (0.6, 1.0)}   # Anteil am Gesamtfortschritt
+STEP_NAMES = {1: "Quelle laden", 2: "Gesang trennen", 3: "Wörter ausrichten"}
+
+
+class _JobLog:
+    """Sammelt die Ausgaben (print, Fortschrittsbalken) eines Jobs."""
+    STEP_RE = re.compile(r"\[(\d)/3\]")
+    PCT_RE = re.compile(r"(\d{1,3})%\|")
+
+    def __init__(self, job: dict):
+        self.job, self.cur = job, ""
+
+    def write(self, s: str) -> None:
+        for part in re.split(r"(\r|\n)", s):
+            if part == "\n":
+                self._line(self.cur.strip())
+                self.cur = ""
+            elif part == "\r":
+                self.cur = ""               # Fortschrittsbalken zeichnet sich neu
+            else:
+                self.cur += part
+        self._bar(self.cur)
+
+    def _line(self, line: str) -> None:
+        if not line:
+            return
+        job = self.job
+        m = self.STEP_RE.match(line)
+        if m:
+            job["step"] = int(m.group(1))
+            job["message"] = STEP_NAMES.get(job["step"], line) + " …"
+            job["progress"] = max(job["progress"], STEPS[job["step"]][0])
+        if not self.PCT_RE.search(line):
+            job["log"] = (job["log"] + [line])[-200:]
+
+    def _bar(self, text: str) -> None:
+        m = self.PCT_RE.search(text)
+        if not m or not self.job["step"]:
+            return
+        lo, hi = STEPS[self.job["step"]]
+        f = min(int(m.group(1)), 100) / 100
+        self.job["progress"] = round(max(self.job["progress"], lo + (hi - lo) * f), 3)
+        self.job["detail"] = text.strip()[:160]
+
+
+class _Router:
+    """Leitet print()/Fortschrittsbalken aus Job-Threads zusätzlich in deren Log."""
+
+    def __init__(self, real):
+        self._real = real
+
+    def write(self, s):
+        sink = _capture.get(threading.get_ident())
+        if sink is not None:
+            try:
+                sink.write(s)
+            except Exception:
+                pass
+        return self._real.write(s)
+
+    def flush(self):
+        self._real.flush()
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+def _install_router() -> None:
+    if not isinstance(sys.stdout, _Router):
+        sys.stdout = _Router(sys.stdout)
+    if not isinstance(sys.stderr, _Router):
+        sys.stderr = _Router(sys.stderr)
+
+
+def _prepare_job(job: dict, folder: Path, name: str, source: str, upload: str | None,
+                 lyrics: str, language: str | None, model: str) -> None:
+    from ..cli import prepare, temp_dir
+
+    tid = threading.get_ident()
+    _capture[tid] = _JobLog(job)
+    try:
+        with _prepare_lock:
+            job.update(status="running", message="Starte …")
+            with temp_dir(folder) as tmp:
+                proj, _ = prepare(source, lyrics, folder, tmp=tmp,
+                                  language=language, model=model)
+            if upload:                      # Datei in den Song-Ordner übernehmen
+                src = Path(source)
+                dest = folder / f"source{src.suffix.lower()}"
+                shutil.move(str(src), dest)
+                shutil.rmtree(src.parent, ignore_errors=True)
+                proj.source = dest.name
+                proj.save()
+        # Lyrics auch als Datei ablegen (wie im Terminal: lyrics/<name>.txt)
+        LYRICS_DIR.mkdir(exist_ok=True)
+        (LYRICS_DIR / f"{name}.txt").write_text(lyrics.strip() + "\n", encoding="utf-8")
+        job.update(status="done", progress=1.0, message="Fertig", detail="",
+                   words=len(proj.words))
+    except BaseException as exc:            # auch SystemExit
+        shutil.rmtree(folder, ignore_errors=True)
+        job.update(status="error", error=str(exc) or exc.__class__.__name__,
+                   message="Fehler bei der Vorbereitung")
+    finally:
+        _capture.pop(tid, None)
 
 
 def serve(host: str = "127.0.0.1", port: int = 8000) -> None:

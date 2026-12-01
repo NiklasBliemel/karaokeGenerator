@@ -64,10 +64,24 @@ uv sync
 
 ## Benutzung
 
+Am einfachsten über die Oberfläche im Browser:
+
+```
+uv run karaoke.py ui
+```
+
+1. **+ Neuer Song**: YouTube-Link einfügen oder eine Video-/Audiodatei wählen, Namen vergeben, Lyrics einfügen (oder aus `lyrics/` laden) → **Start**.
+2. Download, Gesangstrennung und Ausrichtung laufen im Hintergrund mit Fortschrittsanzeige (die Seite darf geschlossen werden). Danach öffnet sich der Editor.
+3. Wortzeiten prüfen und nachbessern (siehe [Editor](#editor-wortzeiten-prüfen-und-nachbessern)) → **Video rendern** → Download.
+
+Hochgeladene Dateien landen als `source.*` im Song-Ordner (der Browser kann auf einem anderen Rechner laufen), die Lyrics zusätzlich als `lyrics/<Name>.txt`. Die Sprache wird automatisch erkannt; unter „Erweitert“ lassen sich Sprache und Whisper-Modell festlegen.
+
+### Im Terminal
+
 1. Lyrics als `.txt` (UTF-8) in den Ordner `lyrics/` legen (bleibt lokal, wird nicht mit GitHub geteilt) – **eine Zeile pro Vers**, **Strophen durch eine Leerzeile getrennt** (Abschnittsmarker wie `[Refrain]` trennen ebenfalls). Die Strophen helfen beim Timing – lange Gesangspausen werden zwischen Strophen erwartet, Wörter, die über eine Strophengrenze gerutscht sind, werden zurückgeholt – und bestimmen die Darstellung im Video. Wiederholte Refrains müssen auch im Text wiederholt stehen.
 2. Im Projektordner ausführen (Link bzw. Pfad immer in Anführungszeichen).
 
-Das Programm arbeitet in zwei Schritten – dazwischen lassen sich die Wortzeiten prüfen und korrigieren (Editor folgt):
+Das Programm arbeitet in zwei Schritten – dazwischen lassen sich die Wortzeiten im Editor prüfen und korrigieren:
 
 ```
 uv run karaoke.py prepare "https://youtu.be/VIDEO_ID" songname -l de
@@ -108,7 +122,7 @@ Die automatische Ausrichtung ist eine gute erste Fassung, aber nie perfekt. Im E
 uv run karaoke.py ui
 ```
 
-Der Browser öffnet sich mit der Song-Liste (`http://127.0.0.1:8000`). Im Editor:
+Der Browser öffnet sich mit der Song-Liste (`http://127.0.0.1:8000`); jeder Song lässt sich dort öffnen, auch ältere. Im Editor:
 
 - **Zeitleiste**: Wellenform der Gesangsspur (grau = Stille) und darüber jedes Wort als Block. Block ziehen = verschieben, Rand ziehen = Anfang/Ende ändern, mit Umschalt die ganze Zeile verschieben. Nachbarwörter werden dabei mitgeschoben statt überlappt.
 - **Vorschau**: die Karaoke-Zeilen wie im Video (Farben, Schrift, Einblenden, Countdown).
@@ -118,7 +132,7 @@ Der Browser öffnet sich mit der Song-Liste (`http://127.0.0.1:8000`). Im Editor
 - **Tasten**: Leertaste Abspielen, ←/→ Wort wählen, `A`/`S` Anfang −/+ 50 ms, `D`/`F` Ende −/+ 50 ms (mit Umschalt 10 ms), `L` Zeile abspielen, Strg/⌘+Z rückgängig. Alle Tasten stehen unten im Editor.
 - Änderungen werden automatisch gespeichert (`project.json` und SRT). **Video rendern** erzeugt das Video und bietet es danach zum Download an.
 
-**Vom Mac aus auf dem PC arbeiten:** Auf dem Rechner mit Grafikkarte `uv run karaoke.py ui --lan` starten, dann im Browser des Macs die angezeigte Adresse öffnen (z.B. `http://192.168.178.41:8000`). Rechnen tut der PC, das fertige Video landet per Download direkt auf dem Mac. Ohne Passwort – nur im eigenen Heimnetz verwenden.
+**Vom Mac aus auf dem PC arbeiten:** Auf dem Rechner mit Grafikkarte `uv run karaoke.py ui --lan` starten, dann im Browser des Macs die angezeigte Adresse öffnen (z.B. `http://192.168.178.41:8000`). Neue Songs (auch Dateien vom Mac, die hochgeladen werden), Trennung, Ausrichtung und Rendern laufen dann auf dem PC; das fertige Video landet per Download direkt auf dem Mac. Ohne Passwort – nur im eigenen Heimnetz verwenden.
 
 ### Optionen
 
@@ -126,7 +140,7 @@ Der Browser öffnet sich mit der Song-Liste (`http://127.0.0.1:8000`). Im Editor
 
 | Option | Wirkung |
 |---|---|
-| `-l de` | Sprache (weglassen = automatisch) |
+| `-l de` | Sprache (weglassen = automatisch erkennen) |
 | `--reuse` | neuesten Ordner wiederverwenden: Trennung wird übersprungen. Der Link bzw. die Datei kann dabei weggelassen werden (die Quelle steht in `project.json`) |
 | `-m large-v3` | genaueres, langsameres Whisper-Modell (Standard: `medium`) |
 | `--separator roformer` / `demucs` | Trennverfahren erzwingen (Standard: GPU → roformer, sonst demucs) |

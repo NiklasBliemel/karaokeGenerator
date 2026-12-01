@@ -55,6 +55,14 @@ class Project:
     def video_path(self) -> Path:
         return self.folder / "karaoke_video.mp4"
 
+    def source_path(self) -> str | None:
+        """Quelle für fetch_media: URL, absoluter Pfad oder – bei hochgeladenen
+        Dateien – ein Dateiname relativ zum Song-Ordner (bleibt beim Sync gültig)."""
+        s = self.source
+        if s and "://" not in s and not Path(s).expanduser().is_absolute():
+            return str(self.folder / s)
+        return s
+
     # ------------------------------------------------------------------ #
     def save(self) -> None:
         data = {

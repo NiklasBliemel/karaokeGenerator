@@ -65,8 +65,26 @@ def _realign_collapsed(model, audio, sr: int, tokens: list[str],
     return fixed
 
 
+def detect_language(model, audio, sr: int) -> str:
+    """Sprache mit Whisper erkennen – an den 30 s mit dem meisten Gesang."""
+    import numpy as np
+    import whisper
+
+    win, hop = 30 * sr, sr
+    if len(audio) > win:
+        n = len(audio) // hop
+        per_sec = (audio[:n * hop].astype(np.float64) ** 2).reshape(n, hop).sum(1)
+        per_win = np.convolve(per_sec, np.ones(win // hop), "valid")
+        start = int(np.argmax(per_win)) * hop
+        audio = audio[start:start + win]
+    mel = whisper.log_mel_spectrogram(whisper.pad_or_trim(audio), model.dims.n_mels)
+    _, probs = model.detect_language(mel.to(model.device))
+    return max(probs, key=probs.get)
+
+
 def align(vocals: Path, lines: list[list[str]], stanzas: list[int], model_name: str,
-          language: str | None, device: str) -> list[Word]:
+          language: str | None, device: str) -> tuple[list[Word], str]:
+    """Gibt die Wörter und die (ggf. erkannte) Sprache zurück."""
     print(f"Forced Alignment mit stable-ts / Whisper '{model_name}' …")
     import stable_whisper
 
@@ -74,6 +92,9 @@ def align(vocals: Path, lines: list[list[str]], stanzas: list[int], model_name: 
     text = "\n".join(" ".join(l) for l in lines)
     model = stable_whisper.load_model(model_name, device=device)
     audio = load_audio(vocals, sr, mono=True)
+    if not language:                        # stable-ts braucht eine Sprache
+        language = detect_language(model, audio, sr)
+        print(f"  Erkannte Sprache: {language}")
     result = model.align(audio, text, language=language, original_split=True)
 
     tokens = [tok for line in lines for tok in line]
@@ -89,7 +110,7 @@ def align(vocals: Path, lines: list[list[str]], stanzas: list[int], model_name: 
             start, end = next(it)
             words.append(Word(tok, start, max(end, start + 0.05),
                               line_end=(i == len(line) - 1), stanza=stanza))
-    return words
+    return words, language
 
 
 SILENCE_DB = 25.0       # so viel leiser als der laute Gesang gilt als Stille

@@ -65,3 +65,12 @@ h1 { font-size: 22px; margin: 0 0 16px; }
 .songs .name { flex: 1; font-weight: 600; text-decoration: none; }
 .badge { font-size: 12px; padding: 1px 8px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
 .badge.warn { color: var(--warn); border-color: var(--warn); }
+.head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+.head h1 { margin: 0; }
+a.button {
+  display: inline-block; text-decoration: none; border-radius: 6px; padding: 6px 16px;
+  border: 1px solid var(--line); background: var(--panel);
+}
+a.button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+.jobs { margin: 8px 0 4px; border-color: var(--accent); }
+[hidden] { display: none !important; }
