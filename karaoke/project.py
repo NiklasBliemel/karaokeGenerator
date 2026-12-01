@@ -106,6 +106,21 @@ class Project:
         proj.save()
         return proj
 
+    def lyrics_from_words(self) -> str:
+        """Lyrics-Text aus den Wörtern (Zeilen, Leerzeile zwischen Strophen)."""
+        out, cur, stanza = [], [], None
+        for w in self.words:
+            if stanza is not None and w.stanza != stanza and not cur:
+                out.append("")
+            stanza = w.stanza
+            cur.append(w.text)
+            if w.line_end:
+                out.append(" ".join(cur))
+                cur = []
+        if cur:
+            out.append(" ".join(cur))
+        return "\n".join(out) + "\n"
+
     # ------------------------------------------------------------------ #
     def export_srt(self, marker: str, offset: float = 0.0, fill_gaps: float = 0.3,
                    strip_punct: bool = False, out: Path | None = None) -> Path:

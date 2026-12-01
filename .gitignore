@@ -15,3 +15,6 @@ models/
 # Schriftdateien bleiben lokal (Lizenz) – nur config.json wird geteilt
 config/*
 !config/config.json
+
+# Lokale Claude-Code-Einstellungen
+.claude/

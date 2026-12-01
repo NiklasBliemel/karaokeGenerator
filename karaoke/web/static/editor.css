@@ -1,0 +1,64 @@
+.bar {
+  position: sticky; top: 0; z-index: 5;
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 16px; background: var(--panel); border-bottom: 1px solid var(--line);
+}
+.bar a { text-decoration: none; color: var(--muted); }
+.spacer { flex: 1; }
+.loading { padding: 48px 16px; text-align: center; color: var(--muted); }
+main { padding: 12px 16px 40px; display: flex; flex-direction: column; gap: 12px; }
+
+.transport, .inspector { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.transport label, .inspector label { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.inspector input[type=number] { width: 90px; }
+.time { font-variant-numeric: tabular-nums; font-size: 16px; min-width: 80px; }
+#btn-tap.active { background: var(--warn); color: #000; border-color: var(--warn); }
+.warn-text { color: var(--warn); }
+
+/* Vorschau – wie im Video: dunkler Hintergrund, Zeilen an y1/y2 */
+.preview {
+  position: relative; height: 220px; border-radius: var(--radius); overflow: hidden;
+  background: radial-gradient(ellipse at center, #3a3633, #121110);
+}
+#preview-inner { position: absolute; inset: 0; }
+.pv-line {
+  position: absolute; left: 0; right: 0; transform: translateY(50%);
+  text-align: center; white-space: nowrap; font-size: 30px;
+  font-family: "KaraokeFont", "Arial Black", "Helvetica Neue", Arial, sans-serif;
+  font-weight: 900;
+}
+.pv-word {
+  -webkit-background-clip: text; background-clip: text; color: transparent;
+  paint-order: stroke fill;           /* Kontur hinter der Füllung */
+  padding: 0 .09em;
+}
+.pv-dots { position: absolute; font-size: 18px; letter-spacing: 4px; }
+
+/* Zeitleiste */
+.timeline-wrap { display: flex; flex-direction: column; gap: 4px; }
+#timeline {
+  width: 100%; height: 190px; display: block; cursor: crosshair;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  touch-action: none;
+}
+#scroll { width: 100%; }
+
+.render-box { display: flex; align-items: center; gap: 12px; }
+.progress { width: 240px; height: 8px; background: var(--line); border-radius: 99px; overflow: hidden; }
+#render-bar { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+
+/* Lyrics */
+.lyrics { padding: 12px 16px; max-height: 340px; overflow: auto; }
+.lyrics .stanza { margin-bottom: 12px; }
+.lyrics .line { padding: 1px 0; }
+.lyrics .line.current { background: color-mix(in srgb, var(--accent) 10%, transparent); border-radius: 4px; }
+.lyrics .w { cursor: pointer; padding: 0 2px; border-radius: 3px; }
+.lyrics .w:hover { background: var(--line); }
+.lyrics .w.sel { outline: 2px solid var(--sel); }
+.lyrics .w.warn { color: var(--warn); text-decoration: underline wavy; }
+.lyrics .w.sung { color: var(--accent); }
+
+.help { padding: 10px 16px; }
+.help summary { cursor: pointer; font-weight: 600; }
+.help-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 6px 24px; margin-top: 8px; }
+kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px; font-size: 12px; }

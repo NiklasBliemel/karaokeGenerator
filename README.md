@@ -100,6 +100,26 @@ Ergebnis in `work/songname/` (bei erneutem `prepare` ohne `--reuse`: `songname_v
 
 Download und Original-Audio sind nur Zwischenschritte und werden am Ende gelöscht. Ältere Song-Ordner ohne `project.json` werden beim ersten `render` automatisch übernommen.
 
+### Editor: Wortzeiten prüfen und nachbessern
+
+Die automatische Ausrichtung ist eine gute erste Fassung, aber nie perfekt. Im Editor (im Browser) lässt sie sich mit dem Lied abgleichen und korrigieren:
+
+```
+uv run karaoke.py ui
+```
+
+Der Browser öffnet sich mit der Song-Liste (`http://127.0.0.1:8000`). Im Editor:
+
+- **Zeitleiste**: Wellenform der Gesangsspur (grau = Stille) und darüber jedes Wort als Block. Block ziehen = verschieben, Rand ziehen = Anfang/Ende ändern, mit Umschalt die ganze Zeile verschieben. Nachbarwörter werden dabei mitgeschoben statt überlappt.
+- **Vorschau**: die Karaoke-Zeilen wie im Video (Farben, Schrift, Einblenden, Countdown).
+- **Ton**: Gesang + Musik, nur Gesang oder nur Musik; Tempo 100 / 75 / 50 %.
+- **Warnungen**: auffällige Wörter (sehr kurz, in Stille, lange Lücke) sind markiert; „Nächste Warnung“ (`N`) springt direkt hin.
+- **Antipp-Modus** (`T`): spielt ab dem gewählten Wort und setzt bei jedem Druck auf die Leertaste den Anfang des nächsten Worts – oft der schnellste Weg, eine ganze Zeile neu zu timen.
+- **Tasten**: Leertaste Abspielen, ←/→ Wort wählen, `A`/`S` Anfang −/+ 50 ms, `D`/`F` Ende −/+ 50 ms (mit Umschalt 10 ms), `L` Zeile abspielen, Strg/⌘+Z rückgängig. Alle Tasten stehen unten im Editor.
+- Änderungen werden automatisch gespeichert (`project.json` und SRT). **Video rendern** erzeugt das Video und bietet es danach zum Download an.
+
+**Vom Mac aus auf dem PC arbeiten:** Auf dem Rechner mit Grafikkarte `uv run karaoke.py ui --lan` starten, dann im Browser des Macs die angezeigte Adresse öffnen (z.B. `http://192.168.178.41:8000`). Rechnen tut der PC, das fertige Video landet per Download direkt auf dem Mac. Ohne Passwort – nur im eigenen Heimnetz verwenden.
+
 ### Optionen
 
 `prepare` / `run`:

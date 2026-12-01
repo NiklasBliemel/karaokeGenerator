@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Editor – Karaoke Generator</title>
+  <link rel="icon" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/editor.css">
+</head>
+<body>
+  <header class="bar">
+    <a href="/" title="Zur Song-Liste">← Songs</a>
+    <strong id="title">…</strong>
+    <span class="spacer"></span>
+    <span id="save-status" class="muted">–</span>
+    <button id="btn-undo" title="Rückgängig (Strg/⌘+Z)">↶</button>
+    <button id="btn-redo" title="Wiederholen (Strg/⌘+Umschalt+Z)">↷</button>
+    <button id="btn-render" class="primary">Video rendern</button>
+  </header>
+
+  <div id="loading" class="loading">Lade Song und Audio …</div>
+
+  <main id="main" hidden>
+    <section class="transport">
+      <button id="btn-play" class="primary" title="Abspielen/Pause (Leertaste)">▶ Abspielen</button>
+      <span id="time" class="time">0:00.00</span>
+      <label>Ton
+        <select id="mix">
+          <option value="both">Gesang + Musik</option>
+          <option value="vocals">nur Gesang</option>
+          <option value="instrumental">nur Musik</option>
+        </select>
+      </label>
+      <label>Tempo
+        <select id="rate">
+          <option value="1">100 %</option>
+          <option value="0.75">75 %</option>
+          <option value="0.5">50 %</option>
+        </select>
+      </label>
+      <label>Zoom <input id="zoom" type="range" min="20" max="600" value="120"></label>
+      <button id="btn-tap" title="Antipp-Modus (T)">Antippen</button>
+      <span class="spacer"></span>
+      <span id="warn-info" class="muted"></span>
+      <button id="btn-next-warn" title="Nächste Warnung (N)">Nächste Warnung</button>
+    </section>
+
+    <section id="preview" class="preview"><div id="preview-inner"></div></section>
+
+    <section class="timeline-wrap">
+      <canvas id="timeline"></canvas>
+      <input id="scroll" type="range" min="0" max="1000" value="0" step="0.01">
+    </section>
+
+    <section class="inspector">
+      <label>Wort <input id="w-text" size="16"></label>
+      <label>Anfang <input id="w-start" type="number" step="0.01"></label>
+      <label>Ende <input id="w-end" type="number" step="0.01"></label>
+      <button id="btn-play-word" title="Ab diesem Wort abspielen (Enter)">▶ ab Wort</button>
+      <button id="btn-play-line" title="Zeile abspielen (L)">▶ Zeile</button>
+      <span id="w-warn" class="warn-text"></span>
+    </section>
+
+    <div id="render-box" class="render-box" hidden>
+      <div class="progress"><div id="render-bar"></div></div>
+      <span id="render-msg"></span>
+      <a id="render-dl" hidden>Video herunterladen</a>
+    </div>
+
+    <section id="lyrics" class="lyrics card"></section>
+
+    <details class="help card">
+      <summary>Tastenkürzel und Bedienung</summary>
+      <div class="help-grid">
+        <div><kbd>Leertaste</kbd> Abspielen / Pause</div>
+        <div><kbd>←</kbd> <kbd>→</kbd> vorheriges / nächstes Wort</div>
+        <div><kbd>Enter</kbd> ab gewähltem Wort abspielen</div>
+        <div><kbd>L</kbd> gewählte Zeile abspielen</div>
+        <div><kbd>A</kbd> / <kbd>S</kbd> Anfang −/+ 50 ms</div>
+        <div><kbd>D</kbd> / <kbd>F</kbd> Ende −/+ 50 ms</div>
+        <div><kbd>Alt</kbd>+<kbd>←</kbd>/<kbd>→</kbd> ganzes Wort −/+ 50 ms</div>
+        <div>mit <kbd>Umschalt</kbd>: 10 ms statt 50 ms</div>
+        <div><kbd>T</kbd> Antipp-Modus: ab gewähltem Wort abspielen, bei jedem Wortanfang <kbd>Leertaste</kbd>, <kbd>Esc</kbd> beendet</div>
+        <div><kbd>N</kbd> nächste Warnung</div>
+        <div><kbd>Strg/⌘</kbd>+<kbd>Z</kbd> rückgängig</div>
+        <div><kbd>+</kbd> / <kbd>−</kbd> Zoom</div>
+        <div>Zeitleiste: Wort ziehen = verschieben, Rand ziehen = Anfang/Ende,
+          mit <kbd>Umschalt</kbd> ganze Zeile verschieben; Klick in die Wellenform = dorthin springen;
+          Mausrad/Trackpad = scrollen, mit <kbd>Strg/⌘</kbd> = zoomen</div>
+        <div>Doppelklick auf ein Wort im Text = Schreibweise ändern</div>
+      </div>
+    </details>
+  </main>
+
+  <script src="/static/editor.js"></script>
+</body>
+</html>

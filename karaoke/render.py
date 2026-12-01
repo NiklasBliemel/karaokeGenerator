@@ -380,10 +380,11 @@ def pick_encoder(use_gpu: bool) -> list[str]:
 
 
 def render_video(words, out: Path, style_path: Path, media: Path,
-                 audio: Path | None, use_gpu: bool = False) -> None:
+                 audio: Path | None, use_gpu: bool = False, progress=None) -> None:
     """Rendert karaoke_video.mp4: abgedunkeltes Originalvideo + Karaoke-Text.
     Python zeichnet nur den schmalen Textstreifen; ffmpeg dunkelt ab, legt den
-    Streifen drüber und kodiert – das Originalvideo wird nie in Python geladen."""
+    Streifen drüber und kodiert – das Originalvideo wird nie in Python geladen.
+    progress: optional, wird mit dem Fortschritt 0…1 aufgerufen."""
     style = Style.load(style_path)
     print(f"  Schrift: {Path(style.font_path).name if style.font_path else 'Standard'}")
     info = probe(media)
@@ -439,6 +440,8 @@ def render_video(words, out: Path, style_path: Path, media: Path,
             proc.stdin.write(canvas.tobytes())
             if f % int(fps * 20) == 0:
                 print(f"  {f / fps:6.0f} s / {duration:.0f} s", flush=True)
+            if progress and f % int(fps) == 0:
+                progress(f / max(1, n_frames))
     except BrokenPipeError:
         pass
     finally:

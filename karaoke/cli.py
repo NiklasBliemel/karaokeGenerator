@@ -91,7 +91,7 @@ def prepare(source: str | None, lyrics_text: str, folder: Path, *, tmp: Path,
 
 def render(proj: Project, *, media: Path | None = None, tmp: Path, offset=0.0,
            config: Path = CONFIG_FILE, device="auto", marker=None,
-           strip_punct=False) -> Path:
+           strip_punct=False, progress=None) -> Path:
     from .media import fetch_media, resolve_device
     from .render import render_video
 
@@ -107,7 +107,7 @@ def render(proj: Project, *, media: Path | None = None, tmp: Path, offset=0.0,
              for w in proj.words]
     render_video(words, proj.video_path, config, media,
                  proj.instrumental if proj.instrumental.exists() else None,
-                 use_gpu=resolve_device(device) == "cuda")
+                 use_gpu=resolve_device(device) == "cuda", progress=progress)
     print(f"Video: {proj.video_path}")
     return proj.video_path
 
@@ -171,10 +171,19 @@ def main(argv=None) -> None:
     p_rend = sub.add_parser("render", parents=[common], help="Karaoke-Video aus project.json rendern")
     p_rend.add_argument("song", help="Ordnername in work/ (z.B. der_pfahl) oder Pfad")
     _add_render_args(p_rend)
+    p_ui = sub.add_parser("ui", help="Web-Oberfläche starten (Editor im Browser)")
+    p_ui.add_argument("--lan", action="store_true",
+                      help="auch von anderen Rechnern im Heimnetz erreichbar machen")
+    p_ui.add_argument("--port", type=int, default=8000)
+    p_ui.add_argument("--no-browser", action="store_true", help="Browser nicht automatisch öffnen")
     p_run = sub.add_parser("run", parents=[common], help="prepare + render in einem Durchgang")
     _add_prepare_args(p_run)
     _add_render_args(p_run)
     args = parser.parse_args(argv)
+
+    if args.cmd == "ui":
+        _run_ui(args)
+        return
 
     if args.cmd == "render":
         proj = Project.load(find_project_dir(args.song))
@@ -194,3 +203,27 @@ def main(argv=None) -> None:
             render(proj, media=media, tmp=tmp, offset=args.offset, config=args.config,
                    device=args.device, marker=args.marker, strip_punct=args.strip_punct)
     print(f"Fertig: {len(proj.words)} Wörter → {proj.folder}")
+
+
+def _run_ui(args) -> None:
+    import socket
+    import threading
+    import webbrowser
+
+    from .web.server import serve
+
+    host = "0.0.0.0" if args.lan else "127.0.0.1"
+    url = f"http://127.0.0.1:{args.port}/"
+    print(f"Karaoke-Oberfläche: {url}")
+    if args.lan:
+        try:                            # eigene Adresse im Heimnetz ermitteln
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect(("192.168.0.1", 1))
+                print(f"Im Heimnetz erreichbar unter: http://{s.getsockname()[0]}:{args.port}/")
+        except OSError:
+            pass
+        print("Achtung: ohne Passwort – nur in einem vertrauenswürdigen Netz verwenden.")
+    print("Beenden mit Strg+C")
+    if not args.no_browser:
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    serve(host, args.port)

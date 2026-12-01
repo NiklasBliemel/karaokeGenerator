@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Karaoke Generator</title>
+  <link rel="icon" href="/static/favicon.svg">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="wrap">
+    <h1>Karaoke Generator</h1>
+    <p class="muted">Songs in <code>work/</code> – zum Prüfen und Nachbessern der Wortzeiten öffnen.
+      Neue Songs vorerst im Terminal mit <code>uv run karaoke.py prepare …</code> anlegen.</p>
+    <div class="card"><ul class="songs" id="songs"><li class="muted">Lade …</li></ul></div>
+  </div>
+  <script>
+    const fmtDate = t => new Date(t * 1000).toLocaleString("de-DE", {dateStyle: "short", timeStyle: "short"});
+    fetch("/api/projects").then(r => r.json()).then(list => {
+      const ul = document.getElementById("songs");
+      if (!list.length) { ul.innerHTML = '<li class="muted">Noch keine Songs in work/.</li>'; return; }
+      ul.innerHTML = "";
+      for (const p of list) {
+        const li = document.createElement("li");
+        const a = document.createElement("a");
+        a.className = "name"; a.href = "/edit/" + encodeURIComponent(p.name); a.textContent = p.name;
+        li.append(a);
+        const meta = document.createElement("span");
+        meta.className = "muted"; meta.textContent = fmtDate(p.modified);
+        li.append(meta);
+        const badge = document.createElement("span");
+        badge.className = "badge" + (p.video_outdated ? " warn" : "");
+        badge.textContent = !p.has_video ? "kein Video" : p.video_outdated ? "Video veraltet" : "Video";
+        li.append(badge);
+        if (p.has_video) {
+          const dl = document.createElement("a");
+          dl.href = "/api/projects/" + encodeURIComponent(p.name) + "/video"; dl.textContent = "Download";
+          li.append(dl);
+        }
+        ul.append(li);
+      }
+    }).catch(e => { document.getElementById("songs").innerHTML = '<li>Fehler: ' + e + '</li>'; });
+  </script>
+</body>
+</html>
