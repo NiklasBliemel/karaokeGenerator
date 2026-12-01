@@ -1,0 +1,196 @@
+"""Befehle im Terminal:
+
+  prepare  QUELLE LYRICS   Download, Gesangstrennung, Ausrichtung → project.json + SRT
+  render   SONG            Karaoke-Video aus der Projektdatei rendern
+  run      QUELLE LYRICS   beides nacheinander (wie früher karaoke_srt.py)
+
+QUELLE: YouTube-Link oder Video-/Audiodatei. LYRICS: Pfad oder Name aus lyrics/.
+SONG: Ordnername in work/ (z.B. der_pfahl) oder Pfad zum Ordner.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import shutil
+import sys
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+
+from .paths import CONFIG_FILE, WORK_DIR, end_of_line, find_project_dir, pick_workdir
+from .project import LEGACY_SOURCE_FILE, PROJECT_FILE, Project
+
+
+@contextmanager
+def temp_dir(folder: Path):
+    """Download und Original-Audio sind nur Zwischenschritte → temporärer
+    Ordner, der am Ende (auch bei Fehlern) gelöscht wird."""
+    tmp = Path(tempfile.mkdtemp(prefix="_tmp_", dir=folder))
+    try:
+        yield tmp
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _remembered_source(folder: Path) -> str | None:
+    if (folder / PROJECT_FILE).exists():
+        return Project.load(folder).source
+    f = folder / LEGACY_SOURCE_FILE
+    return f.read_text(encoding="utf-8").strip() if f.exists() else None
+
+
+def prepare(source: str | None, lyrics_text: str, folder: Path, *, tmp: Path,
+            language=None, model="auto", device="auto", separator="auto",
+            no_separate=False):
+    """Erzeugt/aktualisiert <folder>/project.json und die SRT.
+    Gibt (Projekt, Quelldatei) zurück; eine heruntergeladene Quelle liegt in tmp."""
+    from .align import align, fit_to_vocals
+    from .lyrics import parse_lyrics
+    from .media import device_name, extract_audio, fetch_media, resolve_device, separate_vocals
+
+    lines, stanzas = parse_lyrics(lyrics_text)
+    print(f"Ordner: {folder}")
+    if source is None:
+        source = _remembered_source(folder)
+        if not source:
+            raise SystemExit(f"Keine Quelle angegeben und keine gemerkte Quelle in {folder}")
+        print(f"Quelle (gemerkt): {source}")
+    elif Path(source).expanduser().is_file():
+        source = str(Path(source).expanduser().resolve())
+
+    device = resolve_device(device)
+    print(f"Gerät: {device_name(device)}")
+    if model == "auto":
+        model = "medium"
+    proj = Project(folder=folder, source=source, lyrics=lyrics_text, language=language)
+
+    print("[1/3] Quelle")
+    media = fetch_media(source, tmp)
+    print("[2/3] Gesangstrennung")
+    if no_separate:
+        vocals = extract_audio(media, tmp)
+    elif proj.vocals.exists() and proj.instrumental.exists():
+        print("Gesang/Instrumental bereits vorhanden – übersprungen")
+        vocals = proj.vocals
+    else:
+        separate_vocals(extract_audio(media, tmp), folder, device, separator)
+        vocals = proj.vocals
+    print("[3/3] Ausrichtung")
+    words = align(vocals, lines, stanzas, model, language, device)
+    if not no_separate:                     # im vollen Mix gibt es keine Gesangspausen
+        rejoined, moved, trimmed = fit_to_vocals(words, vocals)
+        print(f"  Korrektur anhand der Gesangsspur: {rejoined} abgerutschte Wörter "
+              f"zurückgeholt, {moved} aus Pausen verschoben, {trimmed} Wortenden gekürzt")
+    proj.words = words
+    proj.save()
+    srt = proj.export_srt(end_of_line())
+    print(f"Projekt gespeichert: {folder / PROJECT_FILE}\nSRT: {srt}")
+    return proj, media
+
+
+def render(proj: Project, *, media: Path | None = None, tmp: Path, offset=0.0,
+           config: Path = CONFIG_FILE, device="auto", marker=None,
+           strip_punct=False) -> Path:
+    from .media import fetch_media, resolve_device
+    from .render import render_video
+
+    if not proj.words:
+        raise SystemExit("Projekt enthält noch keine Wortzeiten – zuerst 'prepare'")
+    proj.export_srt(marker if marker is not None else end_of_line(config), offset,
+                    strip_punct=strip_punct)
+    if media is None:
+        if not proj.source:
+            raise SystemExit("Projekt kennt keine Quelle – Video/Audio kann nicht geladen werden")
+        media = fetch_media(proj.source, tmp)
+    words = [dataclasses.replace(w, start=w.start + offset, end=w.end + offset)
+             for w in proj.words]
+    render_video(words, proj.video_path, config, media,
+                 proj.instrumental if proj.instrumental.exists() else None,
+                 use_gpu=resolve_device(device) == "cuda")
+    print(f"Video: {proj.video_path}")
+    return proj.video_path
+
+
+# --------------------------------------------------------------------------- #
+def _add_prepare_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("source", help="YouTube-Link oder Video-/Audiodatei "
+                   "(mit --reuse weglassbar: die gemerkte Quelle wird verwendet)")
+    p.add_argument("lyrics", nargs="?",
+                   help="Lyrics-Datei (Pfad) oder nur der Name aus dem lyrics-Ordner")
+    p.add_argument("-l", "--language", help="Sprachcode, z.B. de oder en (Standard: automatisch)")
+    p.add_argument("-m", "--model", default="auto",
+                   help="Whisper-Modell: tiny/base/small/medium/large-v3 (Standard: medium)")
+    p.add_argument("--separator", choices=["auto", "roformer", "demucs"], default="auto",
+                   help="Trennverfahren (Standard: GPU → roformer, sonst demucs)")
+    p.add_argument("--no-separate", action="store_true", help="Gesangstrennung überspringen")
+    p.add_argument("--reuse", action="store_true",
+                   help="Neuesten vorhandenen Ordner wiederverwenden statt _vN anzulegen "
+                        "(überspringt die Trennung)")
+    p.add_argument("--workdir", type=Path, default=WORK_DIR,
+                   help="Basisordner für die Song-Ordner (Standard: work/)")
+
+
+def _add_render_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--offset", type=float, default=0.0,
+                   help="Alle Zeiten um X Sekunden verschieben (negativ = früher)")
+    p.add_argument("--config", "--style", type=Path, default=CONFIG_FILE,
+                   help="Konfigurationsdatei (Standard: config/config.json)")
+    p.add_argument("--marker", default=None,
+                   help="Zeilenende-Marker in der SRT (Standard: end_of_line aus config.json)")
+    p.add_argument("--strip-punct", action="store_true",
+                   help="Satzzeichen in der SRT entfernen")
+
+
+def _lyrics_args(args, parser):
+    from .lyrics import read_lyrics_text, resolve_lyrics
+
+    if args.lyrics is None:                 # nur ein Argument: das sind die Lyrics
+        args.source, args.lyrics = None, args.source
+        if not args.reuse:
+            parser.error("ohne Quelle (YouTube-Link oder Datei) geht es nur mit --reuse")
+    path = resolve_lyrics(args.lyrics)
+    return read_lyrics_text(path), path.stem
+
+
+def main(argv=None) -> None:
+    # Windows-Konsolen nutzen teils cp1252 – Umlaute/Pfeile sicher ausgeben
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+
+    parser = argparse.ArgumentParser(prog="karaoke", description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--device", default="auto",
+                        help="auto / cpu / cuda (Standard: NVIDIA-GPU falls vorhanden)")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+    p_prep = sub.add_parser("prepare", parents=[common],
+                            help="Download, Trennung, Ausrichtung → project.json + SRT")
+    _add_prepare_args(p_prep)
+    p_rend = sub.add_parser("render", parents=[common], help="Karaoke-Video aus project.json rendern")
+    p_rend.add_argument("song", help="Ordnername in work/ (z.B. der_pfahl) oder Pfad")
+    _add_render_args(p_rend)
+    p_run = sub.add_parser("run", parents=[common], help="prepare + render in einem Durchgang")
+    _add_prepare_args(p_run)
+    _add_render_args(p_run)
+    args = parser.parse_args(argv)
+
+    if args.cmd == "render":
+        proj = Project.load(find_project_dir(args.song))
+        with temp_dir(proj.folder) as tmp:
+            render(proj, tmp=tmp, offset=args.offset, config=args.config,
+                   device=args.device, marker=args.marker, strip_punct=args.strip_punct)
+        return
+
+    lyrics_text, name = _lyrics_args(args, parser)
+    folder = pick_workdir(name, args.reuse, args.workdir)
+    folder.mkdir(parents=True, exist_ok=True)
+    with temp_dir(folder) as tmp:
+        proj, media = prepare(args.source, lyrics_text, folder, tmp=tmp,
+                              language=args.language, model=args.model, device=args.device,
+                              separator=args.separator, no_separate=args.no_separate)
+        if args.cmd == "run":
+            render(proj, media=media, tmp=tmp, offset=args.offset, config=args.config,
+                   device=args.device, marker=args.marker, strip_punct=args.strip_punct)
+    print(f"Fertig: {len(proj.words)} Wörter → {proj.folder}")

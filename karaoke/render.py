@@ -421,7 +421,7 @@ def render_video(words, out: Path, style_path: Path, media: Path,
 
     enc = pick_encoder(use_gpu)
     n_frames = int(np.ceil(duration * fps))
-    print(f"[5/5] Rendere Karaoke-Video ({W}x{H}, {fps:g} fps, Helligkeit {b:g}, "
+    print(f"Rendere Karaoke-Video ({W}x{H}, {fps:g} fps, Helligkeit {b:g}, "
           f"Encoder {enc[1]}) …")
     cmd = ["ffmpeg", "-y", "-loglevel", "error", *src,
            "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{W}x{band_h}", "-r", rate, "-i", "-",

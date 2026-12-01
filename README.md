@@ -65,48 +65,64 @@ uv sync
 ## Benutzung
 
 1. Lyrics als `.txt` (UTF-8) in den Ordner `lyrics/` legen (bleibt lokal, wird nicht mit GitHub geteilt) – **eine Zeile pro Vers**, **Strophen durch eine Leerzeile getrennt** (Abschnittsmarker wie `[Refrain]` trennen ebenfalls). Die Strophen helfen beim Timing – lange Gesangspausen werden zwischen Strophen erwartet, Wörter, die über eine Strophengrenze gerutscht sind, werden zurückgeholt – und bestimmen die Darstellung im Video. Wiederholte Refrains müssen auch im Text wiederholt stehen.
-2. Im Projektordner ausführen (Link bzw. Pfad immer in Anführungszeichen):
+2. Im Projektordner ausführen (Link bzw. Pfad immer in Anführungszeichen).
+
+Das Programm arbeitet in zwei Schritten – dazwischen lassen sich die Wortzeiten prüfen und korrigieren (Editor folgt):
 
 ```
-uv run karaoke_srt.py "https://youtu.be/VIDEO_ID" songname -l de
+uv run karaoke.py prepare "https://youtu.be/VIDEO_ID" songname -l de
+uv run karaoke.py render songname
 ```
+
+| Befehl | Wirkung |
+|---|---|
+| `prepare QUELLE LYRICS` | Video laden, Gesang trennen, Wörter ausrichten → `work/songname/project.json` + SRT |
+| `render SONG` | Karaoke-Video aus `project.json` rendern (Quelle wird bei Bedarf neu geladen) |
+| `run QUELLE LYRICS` | beides nacheinander – entspricht dem früheren `karaoke_srt.py`, das weiterhin funktioniert |
 
 Statt eines YouTube-Links geht auch eine Datei – ein Video (`.mp4`, `.mov`, `.mkv`, …) oder nur Audio (`.mp3`, `.wav`, …; dann mit schwarzem Hintergrund):
 
 ```
-uv run karaoke_srt.py "C:\Videos\song.mp4" songname -l de
+uv run karaoke.py prepare "C:\Videos\song.mp4" songname -l de
 ```
 
 `songname` ist der Dateiname aus `lyrics/` (mit oder ohne `.txt`); ein vollständiger Pfad geht auch.
 
-Ergebnis in `work/songname/` (bei erneutem Lauf `songname_v2`, `_v3`, …):
+Ergebnis in `work/songname/` (bei erneutem `prepare` ohne `--reuse`: `songname_v2`, `_v3`, …):
 
 | Datei | Inhalt |
 |---|---|
+| `project.json` | Projektdatei: Quelle, Lyrics und alle Wortzeiten – die Grundlage für Editor und `render` |
+| `songname.srt` | wortgenaue Untertitel (aus `project.json` erzeugt) |
 | `karaoke_video.mp4` | fertiges Karaoke-Video (H.264, ca. 15–30 MB pro Song) |
-| `songname.srt` | wortgenaue Untertitel |
 | `instrumental.wav` | Musik ohne Gesang |
 | `vocals.wav` | abgetrennter Gesang |
 
-Download und Original-Audio sind nur Zwischenschritte und werden am Ende gelöscht.
+Download und Original-Audio sind nur Zwischenschritte und werden am Ende gelöscht. Ältere Song-Ordner ohne `project.json` werden beim ersten `render` automatisch übernommen.
 
 ### Optionen
+
+`prepare` / `run`:
 
 | Option | Wirkung |
 |---|---|
 | `-l de` | Sprache (weglassen = automatisch) |
-| `--reuse` | neuesten Ordner wiederverwenden: Trennung wird übersprungen, SRT und Video werden neu erzeugt (z.B. nach Stiländerung). Der Link bzw. die Datei kann dabei weggelassen werden: `uv run karaoke_srt.py songname -l de --reuse` (die Quelle steht in der versteckten Datei `.source` im Ergebnisordner) |
-| `--offset 0.2` | alle Zeiten um 0,2 s verschieben (negativ = früher) |
-| `--strip-punct` | Satzzeichen entfernen (`Krieg!?` → `Krieg?`) |
+| `--reuse` | neuesten Ordner wiederverwenden: Trennung wird übersprungen. Der Link bzw. die Datei kann dabei weggelassen werden (die Quelle steht in `project.json`) |
 | `-m large-v3` | genaueres, langsameres Whisper-Modell (Standard: `medium`) |
-| `--marker "¶"` | anderer Zeilenende-Marker für diesen Lauf (Standard: `end_of_line` aus `config/config.json`) |
-| `--device cpu` | GPU nicht nutzen (Standard: automatisch) |
 | `--separator roformer` / `demucs` | Trennverfahren erzwingen (Standard: GPU → roformer, sonst demucs) |
 | `--no-separate` | Gesangstrennung überspringen |
-| `--no-video` | kein `karaoke_video.mp4` rendern |
-| `--style datei.json` | andere Stil-Datei verwenden |
+| `--workdir ordner` | anderer Basisordner statt `work/` |
 
-Alle Optionen: `uv run karaoke_srt.py --help`
+`render` / `run`:
+
+| Option | Wirkung |
+|---|---|
+| `--offset 0.2` | alle Zeiten um 0,2 s verschieben (negativ = früher) |
+| `--strip-punct` | Satzzeichen in der SRT entfernen (`Krieg!&` → `Krieg&`) |
+| `--marker "¶"` | anderer Zeilenende-Marker für diesen Lauf (Standard: `end_of_line` aus `config/config.json`) |
+| `--config datei.json` | andere Konfigurationsdatei verwenden |
+
+Alle: `--device cpu` (GPU nicht nutzen, Standard: automatisch). Hilfe: `uv run karaoke.py --help`, `uv run karaoke.py prepare --help`
 
 ### Karaoke-Video gestalten
 

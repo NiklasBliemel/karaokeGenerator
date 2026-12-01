@@ -1,0 +1,152 @@
+"""Audio und Video beschaffen, Gesang vom Instrumental trennen."""
+
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+from .paths import MODELS_DIR
+
+SAMPLE_RATE = 44100
+ROFORMER_MODEL = "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
+
+
+def resolve_device(device: str = "auto") -> str:
+    """'auto' → 'cuda', wenn eine NVIDIA-GPU nutzbar ist, sonst 'cpu'."""
+    if device != "auto":
+        return device
+    import torch
+    return "cuda" if torch.cuda.is_available() else "cpu"
+
+
+def device_name(device: str) -> str:
+    if device == "cuda":
+        import torch
+        return f"GPU ({torch.cuda.get_device_name(0)})"
+    return device
+
+
+def free_memory() -> None:
+    """Modelle aus RAM/VRAM entfernen, bevor das nächste geladen wird."""
+    import gc
+
+    gc.collect()
+    try:
+        import torch
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except ImportError:
+        pass
+
+
+def fetch_media(source: str, tmp: Path) -> Path:
+    """Gibt die Quelldatei zurück: eine lokale Video-/Audiodatei direkt, eine
+    YouTube-URL wird per yt-dlp als MP4 in den temporären Ordner geladen."""
+    local = Path(source).expanduser()
+    if local.is_file():
+        print(f"Nutze lokale Datei {local.name}")
+        return local.resolve()
+    media = tmp / "video.mp4"
+    print("Lade Video mit yt-dlp …")
+    subprocess.run(
+        [sys.executable, "-m", "yt_dlp", "--no-playlist", "--quiet", "--progress",
+         "-f", "bv*+ba/b", "-S", "vcodec:h264,ext:mp4:m4a",
+         "--merge-output-format", "mp4", "-o", str(media), source],
+        check=True,
+    )
+    if not media.exists():
+        raise RuntimeError("yt-dlp hat kein Video erzeugt – URL prüfen")
+    return media
+
+
+def extract_audio(media: Path, tmp: Path) -> Path:
+    out = tmp / "audio.wav"
+    subprocess.run(
+        ["ffmpeg", "-y", "-loglevel", "error", "-i", str(media), "-vn",
+         "-ac", "2", "-ar", str(SAMPLE_RATE), str(out)],
+        check=True,
+    )
+    return out
+
+
+def load_audio(path: Path, sr: int, mono: bool):
+    """Lädt Audio über ffmpeg als float32-Array (vermeidet torchaudio-IO-Probleme)."""
+    import numpy as np
+
+    ch = 1 if mono else 2
+    raw = subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-i", str(path), "-f", "f32le",
+         "-ac", str(ch), "-ar", str(sr), "-"],
+        check=True, capture_output=True,
+    ).stdout
+    # bytearray → beschreibbares Array (PyTorch warnt sonst bei read-only Daten)
+    data = np.frombuffer(bytearray(raw), dtype=np.float32)
+    return data if mono else data.reshape(-1, 2).T  # (channels, samples)
+
+
+def separate_vocals(audio: Path, workdir: Path, device: str, method: str = "auto") -> None:
+    """Schreibt vocals.wav (Gesang) und instrumental.wav (Musik ohne Gesang).
+    method: roformer (beste Qualität, braucht GPU), demucs (schneller auf CPU)
+    oder auto (GPU → roformer, sonst demucs)."""
+    if method == "auto":
+        method = "roformer" if device == "cuda" else "demucs"
+    if method == "roformer":
+        _separate_roformer(audio, workdir)
+    else:
+        _separate_demucs(audio, workdir, device)
+    free_memory()
+
+
+def _separate_roformer(audio: Path, workdir: Path) -> None:
+    """BS-RoFormer: deutlich sauberere Trennung als Demucs, braucht aber eine GPU,
+    um schnell zu sein (CPU: >10 Min. pro Song)."""
+    print("Trenne Gesang mit BS-RoFormer …")
+    from audio_separator.separator import Separator
+
+    sep = Separator(output_dir=str(workdir), output_format="WAV",
+                    model_file_dir=str(MODELS_DIR))
+    sep.load_model(ROFORMER_MODEL)
+    sep.separate(str(audio), custom_output_names={
+        "Vocals": "vocals", "Instrumental": "instrumental"})
+
+
+def _separate_demucs(audio: Path, workdir: Path, device: str) -> None:
+    print("Trenne Gesang mit Demucs (htdemucs) …")
+    import types
+
+    import numpy as np
+    import soundfile as sf
+    import torch
+    import tqdm
+    import demucs.apply
+    from demucs.apply import apply_model
+    from demucs.pretrained import get_model
+
+    # Demucs erzwingt einen 120 Zeichen breiten Ladebalken. In schmaleren
+    # Terminals bricht er um und jede Aktualisierung landet in einer neuen
+    # Zeile – stattdessen an die tatsächliche Fensterbreite anpassen.
+    class _FitBar(tqdm.tqdm):
+        def __init__(self, *a, **kw):
+            kw.pop("ncols", None)
+            super().__init__(*a, dynamic_ncols=True, **kw)
+
+    demucs.apply.tqdm = types.SimpleNamespace(tqdm=_FitBar)
+
+    model = get_model("htdemucs")
+    model.eval()
+    mix = load_audio(audio, model.samplerate, mono=False)
+    wav = torch.from_numpy(mix.copy())
+    ref = wav.mean(0)
+    wav = (wav - ref.mean()) / (ref.std() + 1e-8)
+    with torch.no_grad():
+        sources = apply_model(model, wav[None], device=device, split=True,
+                              overlap=0.25, progress=True)[0]
+    sources = sources * (ref.std() + 1e-8) + ref.mean()
+    vocals = sources[model.sources.index("vocals")].cpu().numpy()
+    # Instrumental = Original − Gesang: alles, was nicht als Gesang erkannt
+    # wurde, bleibt erhalten (nichts von der Musik geht zusätzlich verloren).
+    instrumental = mix - vocals
+    sf.write(workdir / "vocals.wav", np.ascontiguousarray(vocals.T), model.samplerate)
+    sf.write(workdir / "instrumental.wav", np.ascontiguousarray(instrumental.T),
+             model.samplerate)
