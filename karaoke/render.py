@@ -1,5 +1,5 @@
 """
-karaoke_overlay.py – rendert aus den Wortzeiten das fertige Karaoke-Video
+karaoke/render.py – rendert aus den Wortzeiten das fertige Karaoke-Video
 (karaoke_video.mp4): abgedunkeltes Originalvideo + Karaoke-Text + Instrumental.
 
 Gestaltung kommt aus config/config.json:
