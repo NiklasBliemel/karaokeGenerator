@@ -102,6 +102,11 @@ Hochgeladene Dateien landen als `source.*` im Song-Ordner (der Browser kann auf 
 ### Im Terminal
 
 1. Lyrics als `.txt` (UTF-8) in den Ordner `lyrics/` legen (bleibt lokal, wird nicht mit GitHub geteilt) – **eine Zeile pro Vers**, **Strophen durch eine Leerzeile getrennt** (Abschnittsmarker wie `[Refrain]` trennen ebenfalls). Die Strophen helfen beim Timing – lange Gesangspausen werden zwischen Strophen erwartet, Wörter, die über eine Strophengrenze gerutscht sind, werden zurückgeholt – und bestimmen die Darstellung im Video. Wiederholte Refrains müssen auch im Text wiederholt stehen.
+
+   Text von Genius & Co. kann direkt eingefügt werden:
+   - Marker in eckigen Klammern (`[Strophe 2]`, `[Refrain]`) werden nicht gesungen. In runden Klammern gilt das nur für typische Abschnittswörter (`(Refrain)`, `(2x)`). Zeilen wie `(Unser Edelweißpiratenlager)` sind Hintergrundgesang und werden mit ausgerichtet.
+   - `[Instrumental]`, `[Solo]`, `[Zwischenspiel]`, `[Interlude]` oder `[Break]` sind ein Hinweis für die Ausrichtung: Dort kommt eine längere Pause ohne Gesang. Liegen Wörter in oder über dieser Pause, wird die passende Pause in der Gesangsspur gesucht und der Text dazwischen abschnittsweise neu ausgerichtet.
+   - Kyrillische Doppelgänger-Buchstaben (ein Kopierschutz von Genius), unsichtbare Zeichen und Reste wie „…Embed“ werden automatisch bereinigt.
 2. Im Projektordner ausführen (Link bzw. Pfad immer in Anführungszeichen).
 
 Das Programm arbeitet in zwei Schritten – dazwischen lassen sich die Wortzeiten im Editor prüfen und korrigieren:

@@ -1,6 +1,9 @@
 "use strict";
 const $ = id => document.getElementById(id);
-const SECTION_RE = /^\s*[\[(].*[\])]\s*$/;
+// wie karaoke/lyrics.py: [Marker] immer, (Marker) nur mit typischem Abschnittswort
+const SECTION_RE = new RegExp("^\\s*(\\[[^\\]]*\\]|\\(\\s*(refrain|chorus|hook|strophe|vers|verse|bridge|intro|outro|" +
+  "pre-?chorus|post-?chorus|instrumental|instr\\.?|solo|zwischenspiel|interlude|break|pause|wiederholung|" +
+  "repeat|\\d+\\s*x|x\\s*\\d+)\\b[^)]*\\))\\s*$", "i");
 let uploadId = null, uploadedFile = null;   // bereits hochgeladene Datei (für „erneut versuchen“)
 let bgId = null, bgUploaded = null;          // dasselbe für das Hintergrundbild
 

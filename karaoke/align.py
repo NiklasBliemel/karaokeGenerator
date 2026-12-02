@@ -99,6 +99,78 @@ def _realign_collapsed(model, audio, sr: int, tokens: list[str],
     return total
 
 
+BREAK_MIN = 3.0         # s: so lange Gesangspause erwarten wir bei [Instrumental]
+BREAK_DB = 25.0         # so viel leiser als der laute Gesang gilt dort als Stille
+BREAK_SLACK = 0.3       # s: so weit dürfen Wörter in die Pause hineinragen
+
+
+def _silences(audio, sr: int, min_len: float) -> list[tuple[float, float]]:
+    """Stille Strecken der Gesangsspur (≥ min_len) zwischen erstem und letztem Gesang."""
+    import numpy as np
+
+    hop = int(sr * 0.02)
+    n = len(audio) // hop
+    db = 20 * np.log10(np.sqrt((audio[:n * hop].astype(np.float64).reshape(n, hop) ** 2).mean(1)) + 1e-9)
+    quiet = np.concatenate([[False], db < np.percentile(db, 95) - BREAK_DB, [False]]).astype(int)
+    edges = np.flatnonzero(np.diff(quiet))
+    runs: list[list[int]] = []
+    for a, b in zip(edges[::2], edges[1::2]):
+        if runs and a - runs[-1][1] < 25:       # < 0,5 s Gesang dazwischen: Ausreißer
+            runs[-1][1] = b
+        else:
+            runs.append([a, b])
+    return [(a * 0.02, b * 0.02) for a, b in runs
+            if a > 0 and b < n and (b - a) * 0.02 >= min_len]
+
+
+def _respect_breaks(model, audio, sr: int, tokens: list[str], times: list[tuple[float, float]],
+                    breaks: list[int], language) -> int:
+    """[Instrumental], [Solo] … in den Lyrics: vor dem Wort breaks[k] kommt eine
+    längere Gesangspause. Liegt sie nicht zwischen den beiden Strophen, wird
+    die passende Pause der Gesangsspur gesucht (die nächstgelegene, in der
+    richtigen Reihenfolge) und der Text zwischen zwei Pausen nur auf seinem
+    eigenen Abschnitt neu ausgerichtet. Gibt die Zahl neu ausgerichteter Abschnitte zurück."""
+    if not breaks:
+        return 0
+    runs = _silences(audio, sr, BREAK_MIN)
+    found: list[tuple[float, float] | None] = []
+    used = -1                                   # Index der zuletzt vergebenen Pause
+    for F in breaks:
+        a, b = times[F - 1][1], times[F][0]
+        mid = (a + b) / 2
+        inside = [k for k, (s, e) in enumerate(runs)
+                  if k > used and min(e, b) - max(s, a) >= BREAK_MIN]
+        cand = inside or [k for k in range(used + 1, len(runs))]
+        if not cand:
+            found.append(None)
+            continue
+        k = min(cand, key=lambda k: abs((runs[k][0] + runs[k][1]) / 2 - mid))
+        found.append(runs[k])
+        used = k
+    # Abschnitte zwischen den Pausen
+    bounds = [0] + breaks + [len(tokens)]
+    edges = [(None, None)] + found + [(None, None)]
+    start = max(0.0, vocal_onset(audio, sr) - 1.0)
+    end = len(audio) / sr
+    redone = 0
+    for k in range(len(bounds) - 1):
+        i0, i1 = bounds[k], bounds[k + 1]
+        if (k > 0 and edges[k] is None) or (k + 1 < len(edges) - 1 and edges[k + 1] is None):
+            continue                            # Pause nicht gefunden: nichts erzwingen
+        t0 = edges[k][1] - BREAK_SLACK if k > 0 else start
+        t1 = edges[k + 1][0] + BREAK_SLACK if k + 1 < len(bounds) - 1 else end
+        outside = sum(s < t0 - BREAK_SLACK or e > t1 + BREAK_SLACK for s, e in times[i0:i1])
+        if not outside or t1 - t0 < 1.0:
+            continue
+        res = model.align(audio[int(t0 * sr):int(t1 * sr)], " ".join(tokens[i0:i1]),
+                          language=language)
+        times[i0:i1] = [(s + t0, e + t0) for s, e in _word_times(res, tokens[i0:i1])]
+        print(f"  Pause vor Wort {i0} ({tokens[i0]!r}): {outside} Wörter lagen außerhalb "
+              f"ihres Abschnitts {t0:.1f}–{t1:.1f} s → neu ausgerichtet")
+        redone += 1
+    return redone
+
+
 def detect_language(model, audio, sr: int) -> str:
     """Sprache mit Whisper erkennen – an den 30 s mit dem meisten Gesang."""
     import numpy as np
@@ -117,8 +189,10 @@ def detect_language(model, audio, sr: int) -> str:
 
 
 def align(vocals: Path, lines: list[list[str]], stanzas: list[int], model_name: str,
-          language: str | None, device: str) -> tuple[list[Word], str]:
-    """Gibt die Wörter und die (ggf. erkannte) Sprache zurück."""
+          language: str | None, device: str, breaks: set[int] | None = None
+          ) -> tuple[list[Word], str]:
+    """Gibt die Wörter und die (ggf. erkannte) Sprache zurück.
+    breaks: Strophen, vor denen in den Lyrics [Instrumental] o.ä. steht."""
     print(f"Forced Alignment mit stable-ts / Whisper '{model_name}' …")
     import stable_whisper
 
@@ -133,6 +207,14 @@ def align(vocals: Path, lines: list[list[str]], stanzas: list[int], model_name: 
 
     tokens = [tok for line in lines for tok in line]
     times = _word_times(result, tokens)
+    first = {}                                  # Strophe → Index ihres ersten Worts
+    k = 0
+    for line, stanza in zip(lines, stanzas):
+        first.setdefault(stanza, k)
+        k += len(line)
+    _respect_breaks(model, audio, sr, tokens, times,
+                    sorted(first[s] for s in (breaks or ()) if s in first and first[s] > 0),
+                    language)
     fixed = _realign_collapsed(model, audio, sr, tokens, times, language)
     if fixed:
         print(f"  {fixed} zusammengefallene Wörter neu ausgerichtet")

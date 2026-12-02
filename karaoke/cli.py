@@ -50,12 +50,14 @@ def prepare(source: str | None, lyrics_text: str, folder: Path, *, tmp: Path,
     heruntergeladene Quelle liegt in tmp."""
     import json
     from .align import align, fit_to_vocals
-    from .lyrics import parse_lyrics
+    from .lyrics import parse_lyrics_ex
     from .media import (device_name, extract_audio, fetch_media, resolve_device,
                         separate_vocals, source_info, suggest_meta)
     from .project import read_meta
 
-    lines, stanzas = parse_lyrics(lyrics_text)
+    lines, stanzas, breaks = parse_lyrics_ex(lyrics_text)
+    if breaks:
+        print(f"  Hinweis aus den Lyrics: {len(breaks)} instrumentale Pause(n)")
     print(f"Ordner: {folder}")
     if source is None:
         source = _remembered_source(folder)
@@ -101,7 +103,7 @@ def prepare(source: str | None, lyrics_text: str, folder: Path, *, tmp: Path,
         proj.meta["separator"] = (separator if separator != "auto"
                                   else "roformer" if device == "cuda" else "demucs")
     print("[3/3] Ausrichtung")
-    words, proj.language = align(vocals, lines, stanzas, model, language, device)
+    words, proj.language = align(vocals, lines, stanzas, model, language, device, breaks)
     if not no_separate:                     # im vollen Mix gibt es keine Gesangspausen
         rejoined, moved, trimmed = fit_to_vocals(words, vocals)
         print(f"  Korrektur anhand der Gesangsspur: {rejoined} abgerutschte Wörter "
