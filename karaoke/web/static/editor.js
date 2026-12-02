@@ -313,8 +313,19 @@ function markCurrentLine(t) {
   S.curLine = cur;
   if (cur >= 0) {
     const d = document.querySelector(`#lyrics .line[data-line="${cur}"]`);
-    if (d) { d.classList.add("current"); if (Player.playing) d.scrollIntoView({ block: "nearest" }); }
+    if (d) { d.classList.add("current"); if (Player.playing) scrollLyricsTo(d); }
   }
+}
+
+// Nur die Lyrics-Box scrollen – nicht die ganze Seite (scrollIntoView täte beides)
+function scrollLyricsTo(el) {
+  const box = $("lyrics");
+  const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top + box.scrollTop;
+  const bottom = top + el.offsetHeight;
+  const pad = 24;
+  if (top - pad < box.scrollTop) box.scrollTo({ top: Math.max(0, top - pad), behavior: "smooth" });
+  else if (bottom + pad > box.scrollTop + box.clientHeight)
+    box.scrollTo({ top: bottom + pad - box.clientHeight, behavior: "smooth" });
 }
 
 // --------------------------------------------------------------------------
