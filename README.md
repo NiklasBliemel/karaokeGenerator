@@ -225,6 +225,8 @@ curl -L -o ~/.local/share/fonts/Anton-Regular.ttf https://github.com/google/font
 }
 ```
 
+**YouTube verlangt „Sign in to confirm you're not a bot“:** Nach vielen Downloads sperrt YouTube den Anschluss eine Zeit lang. Mit `"youtube_cookies": "chrome"` (oder `"safari"`, `"firefox"`, `"edge"`, …) in `config/config.json` nutzt yt-dlp die YouTube-Anmeldung dieses Browsers (dort bei YouTube angemeldet sein). Auf dem Mac fragt beim ersten Mal der Schlüsselbund nach „Chrome Safe Storage“ → *Immer erlauben*. Safari braucht zusätzlich „Festplattenvollzugriff“ für das Terminal bzw. die App. Alternativ ein Pfad zu einer exportierten `cookies.txt`.
+
 - Zeilen wechseln zwischen oberem (`y1`) und unterem (`y2`) Platz und erscheinen 2 s bevor sie gesungen werden.
 - Jede Strophe beginnt oben; ihre erste Zeile erscheint erst, wenn die vorherige Strophe verschwunden ist.
 - Die Wörter färben sich fließend im Gesangstempo ein.

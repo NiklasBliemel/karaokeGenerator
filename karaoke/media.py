@@ -42,6 +42,28 @@ def free_memory() -> None:
         pass
 
 
+BOT_HINT = ("YouTube verlangt eine Anmeldung („Sign in to confirm you're not a bot“). "
+            "Abhilfe: in config/config.json \"youtube_cookies\": \"chrome\" (oder safari/"
+            "firefox) eintragen – dann nutzt yt-dlp die YouTube-Anmeldung dieses Browsers – "
+            "oder später erneut versuchen.")
+
+
+def ytdlp_auth() -> list[str]:
+    """config.json "youtube_cookies": Browsername (chrome, safari, firefox, …) →
+    yt-dlp nutzt dessen YouTube-Anmeldung; ein Pfad zu einer cookies.txt geht auch."""
+    from .paths import CONFIG_FILE, load_config
+
+    value = str(load_config().get("youtube_cookies") or "").strip()
+    if not value:
+        return []
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = CONFIG_FILE.parent / path
+    if path.suffix == ".txt" and path.is_file():
+        return ["--cookies", str(path)]
+    return ["--cookies-from-browser", value]
+
+
 def fetch_media(source: str, tmp: Path) -> Path:
     """Gibt die Quelldatei zurück: eine lokale Video-/Audiodatei direkt, eine
     YouTube-URL wird per yt-dlp als MP4 in den temporären Ordner geladen."""
@@ -51,16 +73,25 @@ def fetch_media(source: str, tmp: Path) -> Path:
         return local.resolve()
     media = tmp / "video.mp4"
     print("Lade Video mit yt-dlp …")
-    try:
-        subprocess.run(
-            [sys.executable, "-m", "yt_dlp", "--no-playlist", "--quiet", "--progress",
-             "-f", "bv*+ba/b", "-S", "vcodec:h264,ext:mp4:m4a",
-             "--merge-output-format", "mp4", "--write-info-json", "-o", str(media), source],
-            check=True,
-        )
-    except subprocess.CalledProcessError:
+    auth = ytdlp_auth()
+    if auth:
+        print(f"  mit YouTube-Anmeldung aus {auth[1]}")
+    proc = subprocess.run(
+        [sys.executable, "-m", "yt_dlp", "--no-playlist", "--quiet", "--progress", *auth,
+         "-f", "bv*+ba/b", "-S", "vcodec:h264,ext:mp4:m4a",
+         "--merge-output-format", "mp4", "--write-info-json", "-o", str(media), source],
+        stderr=subprocess.PIPE, text=True, errors="replace",
+    )
+    if proc.returncode != 0:
+        err = proc.stderr.strip()
+        print(err[-2000:], file=sys.stderr)
+        if "not a bot" in err or "Sign in to confirm" in err:
+            raise RuntimeError(BOT_HINT)
+        if auth and "cookie" in err.lower():
+            raise RuntimeError(f"yt-dlp konnte die Browser-Anmeldung ({auth[1]}) nicht lesen: "
+                               f"{err.splitlines()[-1][:300]}")
         raise RuntimeError("yt-dlp konnte das Video nicht laden – Link prüfen "
-                           "(Details in der Terminal-Ausgabe)") from None
+                           f"({err.splitlines()[-1][:300] if err else 'keine Details'})")
     if not media.exists():
         raise RuntimeError("yt-dlp hat kein Video erzeugt – URL prüfen")
     return media
@@ -232,7 +263,7 @@ def source_info(source: str) -> dict:
         return suggest_meta(info)
     out = subprocess.run(
         [sys.executable, "-m", "yt_dlp", "--no-playlist", "--skip-download", "--no-warnings",
-         "--dump-single-json", source],
+         *ytdlp_auth(), "--dump-single-json", source],
         capture_output=True, text=True, timeout=60)
     if out.returncode != 0 or not out.stdout.strip():
         raise RuntimeError("Keine Angaben zum Video gefunden – Link prüfen")
