@@ -2,6 +2,7 @@
 const $ = id => document.getElementById(id);
 const SECTION_RE = /^\s*[\[(].*[\])]\s*$/;
 let uploadId = null, uploadedFile = null;   // bereits hochgeladene Datei (für „erneut versuchen“)
+let bgId = null, bgUploaded = null;          // dasselbe für das Hintergrundbild
 
 async function json(r) {
   if (!r.ok) {
@@ -46,6 +47,23 @@ $("file").onchange = () => {
   suggest(m.length > 1 ? { artist: m[0], title: m.slice(1).join(" - ") } : { title: base });
 };
 
+// Hintergrundbild: Vorschau sofort im Browser, hochgeladen wird erst beim Start
+const BG_RE = /\.(jpe?g|png|webp)$/i;
+let bgUrl = null;
+$("bg-file").onchange = () => {
+  const f = $("bg-file").files[0];
+  if (bgUrl) URL.revokeObjectURL(bgUrl);
+  bgUrl = null;
+  if (f && !BG_RE.test(f.name)) {
+    alert("Bitte eine JPG-, PNG- oder WebP-Datei wählen."); $("bg-file").value = "";
+  } else if (f) {
+    bgUrl = URL.createObjectURL(f);
+    $("bg-img").src = bgUrl;
+  }
+  $("bg-thumb").hidden = $("bg-clear").hidden = !bgUrl;
+};
+$("bg-clear").onclick = () => { $("bg-file").value = ""; $("bg-file").onchange(); };
+
 let infoFor = "";
 $("url").onchange = async () => {
   const url = $("url").value.trim();
@@ -88,13 +106,13 @@ $("lyrics-file").onchange = async () => {
   $("lyrics-file").value = "";
 };
 
-function upload(file) {
+function upload(file, what = "Datei") {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", "/api/uploads/" + encodeURIComponent(file.name));
     xhr.upload.onprogress = e => {
       if (e.lengthComputable) setProgress(e.loaded / e.total,
-        `Lade Datei hoch … ${(e.loaded / 1e6).toFixed(0)} / ${(e.total / 1e6).toFixed(0)} MB`);
+        `Lade ${what} hoch … ${(e.loaded / 1e6).toFixed(1)} / ${(e.total / 1e6).toFixed(1)} MB`);
     };
     xhr.onload = () => xhr.status < 300 ? resolve(JSON.parse(xhr.responseText))
       : reject(new Error(xhr.responseText || xhr.statusText));
@@ -119,8 +137,17 @@ $("form").onsubmit = async e => {
   if (!body.title.trim()) return fail("Bitte einen Titel eingeben.");
   if (!$("lyrics").value.trim()) return fail("Bitte die Lyrics einfügen.");
 
-  showProgress(kind() === "file");
+  const bg = $("bg-file").files[0];
+  showProgress(kind() === "file" || !!bg);
   try {
+    if (bg) {
+      if (bgUploaded !== bg) {
+        markSteps(0);
+        const res = await upload(bg, "Hintergrundbild");
+        bgId = res.id; bgUploaded = bg;
+      }
+      body.background = bgId;
+    }
     if (kind() === "file") {
       if (uploadedFile !== file) {
         markSteps(0);

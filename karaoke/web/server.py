@@ -22,7 +22,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from ..paths import CONFIG_FILE, LYRICS_DIR, WORK_DIR, load_config, pick_workdir
-from ..project import META_USER_FIELDS, PROJECT_FILE, Project, default_title, read_meta
+from ..project import (BACKGROUND_EXTS, META_USER_FIELDS, PROJECT_FILE, Project,
+                       default_title, find_background, read_meta, set_background)
 
 STATIC = Path(__file__).parent / "static"
 FRAME = 0.02            # s: Auflösung der Lautstärkekurve (wie in align.py)
@@ -108,6 +109,7 @@ def list_projects():
                 "artist": meta.get("artist") or "",
                 "modified": max(f.stat().st_mtime for f in d.iterdir()) if any(d.iterdir()) else 0,
                 "has_video": video.exists(),
+                "has_background": find_background(d) is not None,
                 "video_outdated": video.exists() and has_proj
                 and (d / PROJECT_FILE).stat().st_mtime > video.stat().st_mtime,
             })
@@ -125,6 +127,7 @@ def get_project(name: str):
         "lyrics": proj.lyrics,
         "words": [w.__dict__ for w in proj.words],
         "has_video": proj.video_path.exists(),
+        "background": bg.name if (bg := proj.background) else None,
         "tracks": [t for t in ("vocals", "instrumental") if (proj.folder / f"{t}.wav").exists()],
     }
 
@@ -231,6 +234,55 @@ def video(name: str):
     proj = _project(name)
     fname = re.sub(r'[\\/:*?"<>|]+', "", proj.display_name).strip() or name
     return FileResponse(path, media_type="video/mp4", filename=f"{fname}.mp4")
+
+
+# --------------------------------------------------------------------------- #
+# Hintergrundbild (statt des Videos beim Rendern)
+# --------------------------------------------------------------------------- #
+def _check_image(filename: str) -> str:
+    ext = Path(filename).suffix.lower()
+    if ext not in BACKGROUND_EXTS:
+        raise HTTPException(400, "Hintergrundbild: bitte eine JPG-, PNG- oder WebP-Datei")
+    return ext
+
+
+def _touch_project(proj: Project) -> None:
+    """Hintergrund geändert → vorhandenes Video gilt als veraltet."""
+    f = proj.folder / PROJECT_FILE
+    if f.exists():
+        f.touch()
+
+
+@app.get("/api/projects/{name}/background")
+def get_background(name: str):
+    bg = find_background(_folder(name))
+    if not bg:
+        raise HTTPException(404, "Kein Hintergrundbild")
+    return FileResponse(bg)
+
+
+@app.put("/api/projects/{name}/background/{filename}")
+async def put_background(name: str, filename: str, request: Request):
+    proj = _project(name)
+    ext = _check_image(filename)
+    tmp = proj.folder / f"_upload_background{ext}"
+    with open(tmp, "wb") as f:
+        async for chunk in request.stream():
+            f.write(chunk)
+    if not tmp.stat().st_size:
+        tmp.unlink()
+        raise HTTPException(400, "Leere Datei")
+    bg = set_background(proj.folder, tmp, move=True)
+    _touch_project(proj)
+    return {"background": bg.name}
+
+
+@app.delete("/api/projects/{name}/background")
+def delete_background(name: str):
+    proj = _project(name)
+    set_background(proj.folder, None)
+    _touch_project(proj)
+    return {"background": None}
 
 
 # --------------------------------------------------------------------------- #
@@ -408,6 +460,7 @@ class PrepareIn(BaseModel):
     lyrics: str
     url: str | None = None          # YouTube-Link (oder Pfad auf dem Server)
     upload: str | None = None       # ID aus /api/uploads
+    background: str | None = None   # Upload-ID eines Hintergrundbilds (optional)
     language: str | None = None
     model: str = "auto"
 
@@ -435,6 +488,10 @@ def start_prepare(body: PrepareIn):
         raise HTTPException(400, "Bitte einen YouTube-Link angeben oder eine Datei wählen")
     if body.model not in ("auto", "tiny", "base", "small", "medium", "large-v3"):
         raise HTTPException(400, "Unbekanntes Whisper-Modell")
+    background = None
+    if body.background:
+        background = _upload_file(body.background)
+        _check_image(background.name)
     language = (body.language or "").strip() or None
     _cleanup_uploads(keep=body.upload)
 
@@ -448,7 +505,8 @@ def start_prepare(body: PrepareIn):
     _install_router()
     threading.Thread(target=_prepare_job,
                      args=(job, folder, name, source, body.upload, body.lyrics, language, body.model,
-                           {"title": body.title.strip(), "artist": body.artist.strip()}),
+                           {"title": body.title.strip(), "artist": body.artist.strip()},
+                           background),
                      daemon=True).start()
     return job
 
@@ -528,7 +586,8 @@ def _install_router() -> None:
 
 
 def _prepare_job(job: dict, folder: Path, name: str, source: str, upload: str | None,
-                 lyrics: str, language: str | None, model: str, meta: dict) -> None:
+                 lyrics: str, language: str | None, model: str, meta: dict,
+                 background: Path | None = None) -> None:
     from ..cli import prepare, temp_dir
 
     tid = threading.get_ident()
@@ -546,6 +605,10 @@ def _prepare_job(job: dict, folder: Path, name: str, source: str, upload: str | 
                 shutil.rmtree(src.parent, ignore_errors=True)
                 proj.source = dest.name
                 proj.save()
+            if background:                  # Hintergrundbild übernehmen
+                set_background(folder, background, move=True)
+                shutil.rmtree(background.parent, ignore_errors=True)
+                proj.save_meta()
         # Lyrics auch als Datei ablegen (wie im Terminal: lyrics/<name>.txt)
         LYRICS_DIR.mkdir(exist_ok=True)
         (LYRICS_DIR / f"{name}.txt").write_text(lyrics.strip() + "\n", encoding="utf-8")

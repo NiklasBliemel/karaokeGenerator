@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -20,6 +21,7 @@ PROJECT_FILE = "project.json"
 META_FILE = "metadata.json"
 # Angaben, die der Nutzer eingibt/ändern kann
 META_USER_FIELDS = ("title", "artist", "album", "year")
+BACKGROUND_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".bmp")   # Hintergrundbild
 LEGACY_SOURCE_FILE = ".source"      # ältere Ordner: gemerkte Quelle
 VERSION = 1
 
@@ -75,6 +77,12 @@ class Project:
     def video_path(self) -> Path:
         return self.folder / "karaoke_video.mp4"
 
+    @property
+    def background(self) -> Path | None:
+        """Hintergrundbild background.<ext> im Song-Ordner (ersetzt beim Rendern
+        das Video) – oder None."""
+        return find_background(self.folder)
+
     def source_path(self) -> str | None:
         """Quelle für fetch_media: URL, absoluter Pfad oder – bei hochgeladenen
         Dateien – ein Dateiname relativ zum Song-Ordner (bleibt beim Sync gültig)."""
@@ -122,6 +130,7 @@ class Project:
             "words": len(self.words),
             "stanzas": len({w.stanza for w in self.words}),
             "alignment": m.get("alignment"),
+            "background": bg.name if (bg := self.background) else None,
             "video": {"file": video.name, "rendered": m.get("video_rendered")}
                      if video.exists() else None,
             "created": m.get("created") or now,
@@ -258,6 +267,28 @@ def read_meta(folder: Path) -> dict:
     if video.get("rendered"):
         data["video_rendered"] = video["rendered"]
     return data
+
+
+def find_background(folder: Path) -> Path | None:
+    return next((f for f in sorted(folder.glob("background.*"))
+                 if f.suffix.lower() in BACKGROUND_EXTS), None)
+
+
+def set_background(folder: Path, image: Path | None, *, move: bool = False) -> Path | None:
+    """Setzt (oder mit image=None: entfernt) das Hintergrundbild des Songs."""
+    if image is not None and image.suffix.lower() not in BACKGROUND_EXTS:
+        raise ValueError(f"Hintergrundbild: nur {', '.join(BACKGROUND_EXTS)} möglich")
+    for old in folder.glob("background.*"):
+        if old.suffix.lower() in BACKGROUND_EXTS:
+            old.unlink()
+    if image is None:
+        return None
+    dest = folder / f"background{image.suffix.lower()}"
+    if move:
+        shutil.move(str(image), dest)
+    else:
+        shutil.copyfile(image, dest)
+    return dest
 
 
 def default_title(folder_name: str) -> str:

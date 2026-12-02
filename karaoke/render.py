@@ -1,6 +1,7 @@
 """
 karaoke/render.py – rendert aus den Wortzeiten das fertige Karaoke-Video
-(karaoke_video.mp4): abgedunkeltes Originalvideo + Karaoke-Text + Instrumental.
+(karaoke_video.mp4): abgedunkeltes Originalvideo (oder Hintergrundbild
+background.* im Song-Ordner) + Karaoke-Text + Instrumental.
 
 Gestaltung kommt aus config/config.json:
   colors.text_main    Textfarbe vor dem Singen
@@ -379,17 +380,32 @@ def pick_encoder(use_gpu: bool) -> list[str]:
     return candidates[-1]
 
 
-def render_video(words, out: Path, style_path: Path, media: Path,
+def wants_original_audio(style_path: Path) -> bool:
+    """config.json: "audio": "original" → Tonspur aus der Quelle statt Instrumental."""
+    try:
+        cfg = json.loads(style_path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return False
+    return str(cfg.get("audio", "instrumental")).lower() == "original"
+
+
+def render_video(words, out: Path, style_path: Path, media: Path | None,
                  audio: Path | None, use_gpu: bool = False, progress=None,
-                 metadata: dict | None = None) -> None:
+                 metadata: dict | None = None, background: Path | None = None) -> None:
     """Rendert karaoke_video.mp4: abgedunkeltes Originalvideo + Karaoke-Text.
     Python zeichnet nur den schmalen Textstreifen; ffmpeg dunkelt ab, legt den
     Streifen drüber und kodiert – das Originalvideo wird nie in Python geladen.
+    background: optional, Standbild statt des Videos (1080p, bildfüllend
+    zugeschnitten); media darf dann fehlen, wenn audio (Instrumental) da ist.
     progress: optional, wird mit dem Fortschritt 0…1 aufgerufen.
     metadata: optional, z.B. title/artist – wird in die MP4-Datei geschrieben."""
     style = Style.load(style_path)
     print(f"  Schrift: {Path(style.font_path).name if style.font_path else 'Standard'}")
-    info = probe(media)
+    if media is None and (audio is None or background is None):
+        raise ValueError("render_video: ohne Quelle braucht es Hintergrundbild und Instrumental")
+    info = probe(media if media is not None else audio)
+    if background is not None:          # Standbild: immer 1080p, 25 fps
+        info.update(w=1920, h=1080, rate="25")
     W, H, rate, duration = info["w"], info["h"], info["rate"], info["duration"]
     num, _, den = rate.partition("/")
     fps = float(num) / float(den or 1)
@@ -410,27 +426,33 @@ def render_video(words, out: Path, style_path: Path, media: Path,
     b = min(1.0, max(0.0, style.brightness))
     darken = (f"lutyuv=y='16+(val-16)*{b}':u='128+(val-128)*{b}':v='128+(val-128)*{b}'"
               if b < 1 else "null")
-    if info["has_video"]:
+    fit = ""
+    if background is not None:
+        src = ["-loop", "1", "-framerate", rate, "-t", f"{duration:.3f}", "-i", str(background)]
+        fit = (f"scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
+               "setsar=1,")
+    elif info["has_video"]:
         src = ["-i", str(media)]
     else:
         src = ["-f", "lavfi", "-i", f"color=c=black:s={W}x{H}:r={rate}:d={duration}"]
     # Tonspur: Instrumental (Standard) oder Originalton laut config.json
-    if audio is not None and style.audio != "original":
+    if audio is not None and (style.audio != "original" or media is None):
         audio_in, audio_map = ["-i", str(audio)], ["-map", "2:a"]
-    elif info["has_video"]:
+    elif info["has_video"] and background is None:
         audio_in, audio_map = [], ["-map", "0:a?"]
-    else:  # reine Audiodatei: Hintergrund ist schwarz, Ton kommt aus der Datei
+    else:  # Standbild bzw. reine Audiodatei: Ton kommt aus der Quelldatei
         audio_in, audio_map = ["-i", str(media)], ["-map", "2:a"]
 
     enc = pick_encoder(use_gpu)
     n_frames = int(np.ceil(duration * fps))
     print(f"Rendere Karaoke-Video ({W}x{H}, {fps:g} fps, Helligkeit {b:g}, "
+          + (f"Hintergrund {background.name}, " if background is not None else "") +
           f"Encoder {enc[1]}) …")
     cmd = ["ffmpeg", "-y", "-loglevel", "error", *src,
            "-f", "rawvideo", "-pix_fmt", "rgba", "-s", f"{W}x{band_h}", "-r", rate, "-i", "-",
            *audio_in,
            "-filter_complex",
-           f"[0:v]setpts=PTS-STARTPTS,{darken}[bg];[1:v]setpts=PTS-STARTPTS[txt];"
+           f"[0:v]{fit}setpts=PTS-STARTPTS,{darken}[bg];[1:v]setpts=PTS-STARTPTS[txt];"
            f"[bg][txt]overlay=0:{band_top}:eof_action=pass:format=auto,format=yuv420p[v]",
            "-map", "[v]", *audio_map, *enc, "-c:a", "aac", "-b:a", "192k",
            *[a for k, v in (metadata or {}).items() if v for a in ("-metadata", f"{k}={v}")],

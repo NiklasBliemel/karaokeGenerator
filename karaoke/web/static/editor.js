@@ -98,8 +98,10 @@ async function load() {
   S.words = proj.words;
   S.meta = proj.meta;
   S.hasSource = !!proj.source;
+  S.background = proj.background;
   showMeta();
   S.style = style;
+  showBackground();
   S.levels = levels;
   if (!S.words.length) throw new Error("Projekt enthält keine Wortzeiten");
   if (!proj.tracks.length) throw new Error("vocals.wav / instrumental.wav fehlen");
@@ -747,6 +749,43 @@ $("meta-form").onsubmit = async e => {
     showMeta();
     $("meta-dlg").close();
   } catch (ex) { $("m-msg").textContent = "Fehler: " + ex.message; }
+};
+
+// --------------------------------------------------------------------------
+// Hintergrundbild
+// --------------------------------------------------------------------------
+function showBackground() {
+  const url = S.background ? api("/background") + "?t=" + Date.now() : "";
+  const b = Math.min(1, Math.max(0, S.style?.brightness ?? 0.5));
+  $("preview-bg").style.backgroundImage = url ? `url("${url}")` : "";
+  $("preview-bg").style.filter = `brightness(${b})`;
+  $("bg-img").hidden = !url; $("bg-none").hidden = !!url;
+  if (url) $("bg-img").src = url;
+  $("bg-remove").hidden = !url;
+  $("btn-bg").textContent = url ? "Hintergrund: Bild" : "Hintergrund";
+}
+function bgChanged(msg) {
+  showBackground();
+  $("bg-msg").textContent = msg + ($("render-box").hidden ? "." : ". Zum Übernehmen das Video neu rendern.");
+}
+$("btn-bg").onclick = () => { $("bg-msg").textContent = ""; $("bg-dlg").showModal(); };
+$("bg-file").onchange = async () => {
+  const f = $("bg-file").files[0];
+  $("bg-file").value = "";
+  if (!f) return;
+  $("bg-msg").textContent = "Lade Bild hoch …";
+  try {
+    const r = await fetch(api("/background/") + encodeURIComponent(f.name), { method: "PUT", body: f }).then(json);
+    S.background = r.background;
+    bgChanged("Bild gespeichert");
+  } catch (ex) { $("bg-msg").textContent = "Fehler: " + ex.message; }
+};
+$("bg-remove").onclick = async () => {
+  try {
+    await fetch(api("/background"), { method: "DELETE" }).then(json);
+    S.background = null;
+    bgChanged("Bild entfernt – es wird wieder das Video der Quelle verwendet");
+  } catch (ex) { $("bg-msg").textContent = "Fehler: " + ex.message; }
 };
 
 // --------------------------------------------------------------------------

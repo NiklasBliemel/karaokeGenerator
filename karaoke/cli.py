@@ -121,21 +121,24 @@ def render(proj: Project, *, media: Path | None = None, tmp: Path, offset=0.0,
            config: Path = CONFIG_FILE, device="auto", marker=None,
            strip_punct=False, progress=None) -> Path:
     from .media import fetch_media, resolve_device
-    from .render import render_video
+    from .render import render_video, wants_original_audio
 
     if not proj.words:
         raise SystemExit("Projekt enthält noch keine Wortzeiten – zuerst 'prepare'")
     proj.export_srt(marker if marker is not None else end_of_line(config), offset,
                     strip_punct=strip_punct)
-    if media is None:
+    instrumental = proj.instrumental if proj.instrumental.exists() else None
+    background = proj.background
+    # Mit Hintergrundbild + Instrumental wird die Quelle nicht gebraucht (kein Download)
+    need_media = not (background and instrumental and not wants_original_audio(config))
+    if media is None and need_media:
         if not proj.source:
             raise SystemExit("Projekt kennt keine Quelle – Video/Audio kann nicht geladen werden")
         media = fetch_media(proj.source_path(), tmp)
     words = [dataclasses.replace(w, start=w.start + offset, end=w.end + offset)
              for w in proj.words]
-    render_video(words, proj.video_path, config, media,
-                 proj.instrumental if proj.instrumental.exists() else None,
-                 use_gpu=resolve_device(device) == "cuda", progress=progress,
+    render_video(words, proj.video_path, config, media, instrumental,
+                 background=background, use_gpu=resolve_device(device) == "cuda", progress=progress,
                  metadata={"title": proj.title, "artist": proj.artist,
                            "album": proj.meta.get("album"), "date": proj.meta.get("year"),
                            "comment": "Karaoke-Version"})
@@ -199,6 +202,9 @@ def main(argv=None) -> None:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--device", default="auto",
                         help="auto / cpu / cuda (Standard: NVIDIA-GPU falls vorhanden)")
+    common.add_argument("--background", type=Path, metavar="BILD",
+                        help="Standbild (jpg/png/webp) als Hintergrund statt des Videos; "
+                             "wird im Song-Ordner gemerkt. --background none entfernt es")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p_prep = sub.add_parser("prepare", parents=[common],
                             help="Download, Trennung, Ausrichtung → project.json + SRT")
@@ -222,6 +228,7 @@ def main(argv=None) -> None:
 
     if args.cmd == "render":
         proj = Project.load(find_project_dir(args.song))
+        _apply_background(proj.folder, args.background)
         with temp_dir(proj.folder) as tmp:
             render(proj, tmp=tmp, offset=args.offset, config=args.config,
                    device=args.device, marker=args.marker, strip_punct=args.strip_punct)
@@ -230,6 +237,7 @@ def main(argv=None) -> None:
     lyrics_text, name = _lyrics_args(args, parser)
     folder = pick_workdir(name, args.reuse, args.workdir)
     folder.mkdir(parents=True, exist_ok=True)
+    _apply_background(folder, args.background)
     with temp_dir(folder) as tmp:
         proj, media = prepare(args.source, lyrics_text, folder, tmp=tmp,
                               language=args.language, model=args.model, device=args.device,
@@ -239,6 +247,23 @@ def main(argv=None) -> None:
             render(proj, media=media, tmp=tmp, offset=args.offset, config=args.config,
                    device=args.device, marker=args.marker, strip_punct=args.strip_punct)
     print(f"Fertig: {len(proj.words)} Wörter → {proj.folder}")
+
+
+def _apply_background(folder: Path, image: Path | None) -> None:
+    from .project import set_background
+
+    if image is None:
+        return
+    if str(image).lower() == "none":
+        set_background(folder, None)
+        print("Hintergrundbild entfernt – es wird wieder das Video verwendet")
+        return
+    if not image.is_file():
+        raise SystemExit(f"Hintergrundbild nicht gefunden: {image}")
+    try:
+        print(f"Hintergrundbild: {set_background(folder, image)}")
+    except ValueError as exc:
+        raise SystemExit(str(exc))
 
 
 def _run_ui(args) -> None:

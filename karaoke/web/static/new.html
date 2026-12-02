@@ -28,6 +28,18 @@
           <p class="muted small">Die Datei wird zum Rechner hochgeladen, auf dem das Programm läuft,
             und im Song-Ordner als <code>source.*</code> gespeichert.</p>
         </div>
+        <div class="bg-pick">
+          <div class="bg-thumb" id="bg-thumb" hidden><img id="bg-img" alt=""></div>
+          <div>
+            <strong class="small">Hintergrund im Video</strong>
+            <div class="row small">
+              <input id="bg-file" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp">
+              <button type="button" id="bg-clear" hidden>Bild entfernen</button>
+            </div>
+            <p class="muted small" id="bg-hint">Optional: ein Standbild statt des Videos aus der Quelle
+              (wird bildfüllend auf 1920×1080 zugeschnitten). Später im Editor änderbar.</p>
+          </div>
+        </div>
       </section>
 
       <section class="card pad">
@@ -85,7 +97,7 @@
     <section id="progress" class="card pad stack" hidden>
       <h2 id="pg-title">Vorbereitung</h2>
       <ol class="steps" id="steps">
-        <li data-step="0">Datei hochladen</li>
+        <li data-step="0">Dateien hochladen</li>
         <li data-step="1">Quelle laden</li>
         <li data-step="2">Gesang trennen</li>
         <li data-step="3">Wörter ausrichten</li>
