@@ -45,6 +45,18 @@ async def no_stale_pages(request: Request, call_next):
     return response
 
 
+_STARTED = time.time()
+_CODE = Path(__file__).resolve().parents[1]      # Ordner karaoke/
+
+
+@app.get("/api/status")
+def status():
+    """outdated: der Programmcode wurde nach dem Start geändert (z.B. git pull) –
+    neue Funktionen gibt es erst nach einem Neustart."""
+    newest = max((f.stat().st_mtime for f in _CODE.rglob("*.py")), default=0)
+    return {"outdated": newest > _STARTED + 1}
+
+
 _jobs: dict[str, dict] = {}
 _lock = threading.Lock()
 

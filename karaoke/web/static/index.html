@@ -9,6 +9,8 @@
 </head>
 <body>
   <div class="wrap">
+    <div id="outdated" class="outdated" hidden>Das Programm wurde aktualisiert – bitte <strong>beenden und neu starten</strong>, sonst fehlen neue Funktionen.</div>
+  <script>fetch("/api/status").then(async r => { document.getElementById("outdated").hidden = r.ok && !(await r.json()).outdated; }).catch(() => {});</script>
     <div class="head">
       <h1>Karaoke Generator</h1>
       <span class="spacer"></span>

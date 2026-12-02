@@ -12,6 +12,9 @@
   <div class="wrap narrow">
     <p><a href="/" class="muted back">← Songs</a></p>
     <h1>Neuer Song</h1>
+    <div id="outdated" class="outdated" hidden>Das Programm wurde aktualisiert – bitte <strong>beenden und neu starten</strong>, sonst fehlen neue Funktionen.</div>
+  <script>fetch("/api/status").then(async r => { document.getElementById("outdated").hidden = r.ok && !(await r.json()).outdated; }).catch(() => {});</script>
+  
 
     <form id="form" class="stack">
       <section class="card pad">

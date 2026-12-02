@@ -79,3 +79,4 @@ a.button.primary { background: var(--accent); color: var(--accent-ink); border-c
 .songs .name .artist { font-weight: 400; color: var(--muted); margin-left: 8px; }
 .songs .name .artist::before { content: "– "; }
 .songs .name .folder { display: block; font-weight: 400; font-size: 12px; color: var(--muted); font-family: ui-monospace, Menlo, monospace; }
+.outdated { background: var(--warn); color: #000; padding: 8px 14px; border-radius: 6px; margin: 8px 0; }
