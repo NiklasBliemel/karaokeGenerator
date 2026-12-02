@@ -23,7 +23,8 @@ from pydantic import BaseModel
 
 from ..paths import CONFIG_FILE, LYRICS_DIR, WORK_DIR, load_config, pick_workdir
 from ..project import (BACKGROUND_EXTS, META_USER_FIELDS, PROJECT_FILE, Project,
-                       default_title, find_background, read_meta, set_background)
+                       clean_ranges, default_title, find_background, read_meta,
+                       set_background)
 
 STATIC = Path(__file__).parent / "static"
 FRAME = 0.02            # s: Auflösung der Lautstärkekurve (wie in align.py)
@@ -126,6 +127,7 @@ def get_project(name: str):
         "meta": {k: proj.meta.get(k) or "" for k in META_USER_FIELDS} | {"title": proj.title},
         "lyrics": proj.lyrics,
         "words": [w.__dict__ for w in proj.words],
+        "instrumental_ranges": proj.instrumental_ranges,
         "has_video": proj.video_path.exists(),
         "background": bg.name if (bg := proj.background) else None,
         "tracks": [t for t in ("vocals", "instrumental") if (proj.folder / f"{t}.wav").exists()],
@@ -140,6 +142,7 @@ class WordIn(BaseModel):
 
 class WordsIn(BaseModel):
     words: list[WordIn]
+    instrumental_ranges: list[tuple[float, float]] | None = None
 
 
 @app.put("/api/projects/{name}/words")
@@ -158,6 +161,8 @@ def save_words(name: str, body: WordsIn):
         w.start = max(0.0, new.start)
         w.end = max(w.start + 0.01, new.end)
     proj.lyrics = proj.lyrics_from_words()
+    if body.instrumental_ranges is not None:
+        proj.instrumental_ranges = clean_ranges(body.instrumental_ranges)
     proj.save()
     proj.export_srt(end_of_line())
     return {"ok": True, "saved": time.time()}

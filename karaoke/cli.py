@@ -130,6 +130,12 @@ def render(proj: Project, *, media: Path | None = None, tmp: Path, offset=0.0,
     proj.export_srt(marker if marker is not None else end_of_line(config), offset,
                     strip_punct=strip_punct)
     instrumental = proj.instrumental if proj.instrumental.exists() else None
+    if instrumental and proj.instrumental_ranges and not wants_original_audio(config):
+        from .media import mix_vocal_ranges
+        print(f"  {len(proj.instrumental_ranges)} Bereich(e) „rein instrumental“: "
+              "Gesangsspur dort zur Musik gemischt")
+        instrumental = mix_vocal_ranges(instrumental, proj.vocals, proj.instrumental_ranges,
+                                        tmp / "instrumental_mix.wav")
     background = proj.background
     # Mit Hintergrundbild + Instrumental wird die Quelle nicht gebraucht (kein Download)
     need_media = not (background and instrumental and not wants_original_audio(config))

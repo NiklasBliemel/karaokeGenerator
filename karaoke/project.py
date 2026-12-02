@@ -43,6 +43,9 @@ class Project:
     language: str | None = None
     words: list[Word] = field(default_factory=list)
     meta: dict = field(default_factory=dict)     # Inhalt von metadata.json
+    # Bereiche „rein instrumental“ [(Start, Ende)]: was die Gesangsspur dort
+    # enthält (Summen, Begleitstimmen …), gehört beim Rendern zur Musik
+    instrumental_ranges: list = field(default_factory=list)
 
     @property
     def name(self) -> str:
@@ -101,6 +104,9 @@ class Project:
             "words": [{**asdict(w), "start": round(w.start, 3), "end": round(w.end, 3)}
                       for w in self.words],
         }
+        if self.instrumental_ranges:
+            data["instrumental_ranges"] = [[round(a, 3), round(b, 3)]
+                                           for a, b in self.instrumental_ranges]
         _write_json(self.folder / PROJECT_FILE, data, indent=1)
         self.save_meta()
 
@@ -148,7 +154,8 @@ class Project:
         return cls(folder=folder, source=data.get("source"), lyrics=data.get("lyrics", ""),
                    language=data.get("language"),
                    words=[Word(**w) for w in data.get("words", [])],
-                   meta=read_meta(folder))
+                   meta=read_meta(folder),
+                   instrumental_ranges=clean_ranges(data.get("instrumental_ranges") or []))
 
     @classmethod
     def import_legacy(cls, folder: Path) -> "Project":
@@ -267,6 +274,20 @@ def read_meta(folder: Path) -> dict:
     if video.get("rendered"):
         data["video_rendered"] = video["rendered"]
     return data
+
+
+def clean_ranges(ranges) -> list[tuple[float, float]]:
+    """Sortiert, verwirft leere und verschmilzt überlappende Bereiche."""
+    out: list[list[float]] = []
+    for a, b in sorted((float(a), float(b)) for a, b in ranges):
+        a = max(0.0, a)
+        if b - a < 0.05:
+            continue
+        if out and a <= out[-1][1]:
+            out[-1][1] = max(out[-1][1], b)
+        else:
+            out.append([a, b])
+    return [(a, b) for a, b in out]
 
 
 def find_background(folder: Path) -> Path | None:

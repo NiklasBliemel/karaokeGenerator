@@ -22,6 +22,8 @@ const S = {
   tap: false, tapPrev: -1,
   warn: new Map(),
   drag: null, curLine: -1,
+  ranges: [],               // Bereiche „rein instrumental“ [{a, b}]
+  instMode: false,          // Ziehen in der Zeitleiste legt einen Bereich an
 };
 
 // --------------------------------------------------------------------------
@@ -72,6 +74,8 @@ const Player = {
   toggle() { this.playing ? this.pause() : this.play(this.pos); },
   seek(t) { this.playing ? this.play(t, this.stopAt) : (this.pos = clamp(t, 0, S.duration)); },
   setMix(mode) {
+    this._want = null;
+    if (this.gain.vocals) this.gain.vocals.gain.cancelScheduledValues(0);
     const v = { both: [1, 1], vocals: [1, 0], instrumental: [0, 1] }[mode];
     if (this.gain.vocals) this.gain.vocals.gain.value = v[0];
     if (this.gain.instrumental) this.gain.instrumental.gain.value = v[1];
@@ -96,6 +100,7 @@ async function load() {
     fetch(api("/levels")).then(json).catch(() => null),
   ]);
   S.words = proj.words;
+  S.ranges = (proj.instrumental_ranges || []).map(([a, b]) => ({ a, b }));
   S.meta = proj.meta;
   S.hasSource = !!proj.source;
   S.background = proj.background;
@@ -144,9 +149,13 @@ const lineEnd = l => S.words[l.b].end;
 // --------------------------------------------------------------------------
 // Änderungen, Verlauf, Speichern
 // --------------------------------------------------------------------------
-function snapshot() { return JSON.stringify(S.words.map(w => [w.text, w.start, w.end])); }
+function snapshot() {
+  return JSON.stringify({ w: S.words.map(w => [w.text, w.start, w.end]), r: S.ranges.map(r => [r.a, r.b]) });
+}
 function restore(snap) {
-  JSON.parse(snap).forEach(([text, start, end], i) => Object.assign(S.words[i], { text, start, end }));
+  const { w, r } = JSON.parse(snap);
+  w.forEach(([text, start, end], i) => Object.assign(S.words[i], { text, start, end }));
+  S.ranges = r.map(([a, b]) => ({ a, b }));
 }
 function pushHistory() {
   S.hist.push(snapshot());
@@ -196,7 +205,8 @@ async function save() {
   try {
     await fetch(api("/words"), {
       method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ words: S.words.map(w => ({ text: w.text, start: w.start, end: w.end })) }),
+      body: JSON.stringify({ words: S.words.map(w => ({ text: w.text, start: w.start, end: w.end })),
+                             instrumental_ranges: S.ranges.map(r => [r.a, r.b]) }),
     }).then(json);
     setStatus("Gespeichert ✓", "muted");
   } catch (e) {
@@ -474,6 +484,18 @@ function drawTimeline(now) {
       g.fillRect(x, top + (h - v) / 2, 1, Math.max(1, v));
     }
   }
+  // Bereiche „rein instrumental“
+  g.font = "11px system-ui"; g.textBaseline = "top";
+  for (const r of S.ranges) {
+    const x0 = t2x(r.a), x1 = t2x(r.b);
+    if (x1 < 0 || x0 > W) continue;
+    g.fillStyle = RANGE_FILL; g.fillRect(x0, TL.rulerH, x1 - x0, H - TL.rulerH);
+    g.strokeStyle = RANGE_EDGE; g.lineWidth = 2;
+    g.beginPath(); g.moveTo(x0, TL.rulerH); g.lineTo(x0, H); g.moveTo(x1, TL.rulerH); g.lineTo(x1, H); g.stroke();
+    g.fillStyle = RANGE_EDGE;
+    if (x1 - x0 > 110) g.fillText("♪ rein instrumental", x0 + 6, TL.waveY + 3);
+    if (x1 - x0 > 22) g.fillText("✕", x1 - 15, TL.waveY + 3);
+  }
   // Wörter
   const colA = css("--word-a"), colB = css("--word-b"), sel = css("--sel"), warn = css("--warn");
   g.textBaseline = "middle"; g.font = "12px system-ui";
@@ -521,12 +543,50 @@ function hit(x, y) {
   return best;
 }
 
+const RANGE_FILL = "rgba(70, 150, 255, 0.16)", RANGE_EDGE = "rgb(70, 150, 255)";
+function hitRange(x, y) {
+  if (y < TL.waveY) return null;            // Bereiche greift man in der Wellenform
+  for (const r of S.ranges) {
+    const x0 = t2x(r.a), x1 = t2x(r.b);
+    if (x1 - x0 > 22 && x >= x1 - 18 && x <= x1 - 2 && y <= TL.waveY + 18) return { r, mode: "del" };
+    if (Math.abs(x - x0) <= 6) return { r, mode: "ra" };
+    if (Math.abs(x - x1) <= 6) return { r, mode: "rb" };
+  }
+  return null;
+}
+function inRange(t) { return S.ranges.some(r => t >= r.a && t < r.b); }
+function tidyRanges() {
+  S.ranges.sort((p, q) => p.a - q.a);
+  const out = [];
+  for (const r of S.ranges) {
+    r.a = clamp(Math.min(r.a, r.b), 0, S.duration); r.b = clamp(Math.max(r.a, r.b), 0, S.duration);
+    if (r.b - r.a < 0.1) continue;
+    const last = out[out.length - 1];
+    if (last && r.a <= last.b) last.b = Math.max(last.b, r.b); else out.push(r);
+  }
+  S.ranges = out;
+}
+function setInstMode(on) {
+  S.instMode = on;
+  $("btn-inst").classList.toggle("active", on);
+  $("btn-inst").textContent = on ? "Bereich ziehen … (Esc)" : "＋ Instrumental";
+}
+
 function canvasXY(e) { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
 cv.addEventListener("pointerdown", e => {
   const [x, y] = canvasXY(e);
-  const h = hit(x, y);
+  const h = hit(x, y), rh = hitRange(x, y);
   cv.setPointerCapture(e.pointerId);
-  if (h) {
+  if (rh && rh.mode === "del") {
+    pushHistory(); S.ranges = S.ranges.filter(r => r !== rh.r); changed();
+    S.drag = null;
+  } else if (rh) {
+    S.drag = { mode: rh.mode, r: rh.r, x0: x, snap: snapshot(), moved: false };
+  } else if (S.instMode) {
+    const r = { a: x2t(x), b: x2t(x) };
+    S.drag = { mode: "rb", r, x0: x, snap: snapshot(), moved: false, isNew: true };
+    S.ranges.push(r);
+  } else if (h) {
     select(h.i, false);
     const l = S.lines[S.lineOf[h.i]];
     S.drag = { ...h, x0: x, snap: snapshot(), line: e.shiftKey && h.mode === "move" ? l : null, moved: false };
@@ -539,11 +599,18 @@ cv.addEventListener("pointermove", e => {
   const [x, y] = canvasXY(e);
   const d = S.drag;
   if (!d) {
-    const h = hit(x, y);
-    cv.style.cursor = !h ? "crosshair" : h.mode === "move" ? "grab" : "ew-resize";
+    const h = hit(x, y), rh = hitRange(x, y);
+    cv.style.cursor = rh ? (rh.mode === "del" ? "pointer" : "ew-resize")
+      : S.instMode ? "copy" : !h ? "crosshair" : h.mode === "move" ? "grab" : "ew-resize";
     return;
   }
   if (d.mode === "seek") { Player.seek(x2t(x)); return; }
+  if (d.mode === "ra" || d.mode === "rb") {
+    if (Math.abs(x - d.x0) < 2 && !d.moved) return;
+    d.moved = true;
+    d.r[d.mode === "ra" ? "a" : "b"] = clamp(x2t(x), 0, S.duration);
+    return;
+  }
   const dt = (x - d.x0) / S.view.pps;
   if (Math.abs(x - d.x0) < 2 && !d.moved) return;
   d.moved = true;
@@ -558,6 +625,14 @@ cv.addEventListener("pointermove", e => {
 });
 cv.addEventListener("pointerup", () => {
   const d = S.drag; S.drag = null;
+  if (d && (d.mode === "ra" || d.mode === "rb")) {
+    if (!d.moved) { if (d.isNew) S.ranges.pop(); else Player.seek(d.mode === "ra" ? d.r.a : d.r.b); return; }
+    S.hist.push(d.snap); S.fut = [];
+    tidyRanges();
+    if (d.isNew) setInstMode(false);
+    changed();
+    return;
+  }
   if (d && d.moved) {
     S.hist.push(d.snap); S.fut = [];
     if (S.hist.length > 300) S.hist.shift();
@@ -629,7 +704,7 @@ document.addEventListener("keydown", e => {
   let handled = true;
   switch (e.key) {
     case " ": S.tap ? tapNow() : Player.toggle(); break;
-    case "Escape": if (S.tap) stopTap(); else Player.pause(); break;
+    case "Escape": if (S.instMode) setInstMode(false); else if (S.tap) stopTap(); else Player.pause(); break;
     case "Enter": playWord(); break;
     case "ArrowLeft":
       if (e.altKey) edit(() => shiftRange(i, i, -step), i);
@@ -650,6 +725,7 @@ document.addEventListener("keydown", e => {
         case "l": playLine(); break;
         case "t": S.tap ? stopTap() : startTap(); break;
         case "n": nextWarning(); break;
+        case "i": setInstMode(!S.instMode); break;
         default: handled = false;
       }
   }
@@ -664,9 +740,10 @@ $("btn-play-word").onclick = playWord;
 $("btn-play-line").onclick = playLine;
 $("btn-tap").onclick = () => (S.tap ? stopTap() : startTap());
 $("btn-next-warn").onclick = nextWarning;
+$("btn-inst").onclick = () => setInstMode(!S.instMode);
 $("btn-undo").onclick = undo;
 $("btn-redo").onclick = redo;
-$("mix").onchange = e => Player.setMix(e.target.value);
+$("mix").onchange = e => { Player.mode = e.target.value; Player.setMix(e.target.value); };
 $("rate").onchange = e => Player.setRate(+e.target.value);
 $("w-start").onchange = e => { const v = parseFloat(e.target.value); if (!isNaN(v)) edit(() => setStart(S.sel, v), S.sel); };
 $("w-end").onchange = e => { const v = parseFloat(e.target.value); if (!isNaN(v)) edit(() => setEnd(S.sel, v), S.sel); };
@@ -806,6 +883,12 @@ function tick() {
   }
   S.lastPos = t;
   $("time").textContent = fmtTime(t);
+  // „nur Musik“ klingt wie im Video: in Bereichen „rein instrumental“ ist die Gesangsspur dabei
+  if (Player.mode === "instrumental" && Player.gain.vocals) {
+    const want = inRange(t) ? 1 : 0, gv = Player.gain.vocals.gain;
+    if (gv.value !== want && Player._want !== want) gv.setTargetAtTime(want, Player.ctx.currentTime, 0.02);
+    Player._want = want;
+  }
   drawTimeline(t);
   drawPreview(t);
   markCurrentLine(t);

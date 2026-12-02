@@ -166,6 +166,30 @@ _NOISE_RE = re.compile(
     r"musikvideo|clip)[^\)\]]*[\)\]]", re.I)
 
 
+def mix_vocal_ranges(instrumental: Path, vocals: Path, ranges, out: Path,
+                     fade: float = 0.05) -> Path:
+    """Instrumental + Gesangsspur nur in den Bereichen „rein instrumental“
+    (mit kurzen Blenden) → out. So bleibt z.B. Summen im Karaoke-Ton hörbar."""
+    import numpy as np
+    import soundfile as sf
+
+    inst, sr = sf.read(str(instrumental), dtype="float32", always_2d=True)
+    voc, sr_v = sf.read(str(vocals), dtype="float32", always_2d=True)
+    if sr_v != sr:
+        raise RuntimeError("Gesang und Instrumental haben unterschiedliche Abtastraten")
+    if voc.shape[1] != inst.shape[1]:
+        voc = np.repeat(voc.mean(1, keepdims=True), inst.shape[1], axis=1)
+    n = min(len(inst), len(voc))
+    env = np.zeros(n, dtype=np.float32)
+    t = np.arange(n, dtype=np.float32) / sr
+    for a, b in ranges:
+        env = np.maximum(env, np.clip(np.minimum((t - a) / fade + 0.5, (b - t) / fade + 0.5), 0, 1))
+    mix = inst.copy()
+    mix[:n] += voc[:n] * env[:, None]
+    sf.write(str(out), mix, sr, subtype="FLOAT")
+    return out
+
+
 def suggest_meta(info: dict) -> dict:
     """Titel/Interpret aus YouTube-Angaben (yt-dlp-JSON) oder Datei-Tags ableiten."""
     title = (info.get("track") or "").strip()

@@ -32,7 +32,7 @@
         <select id="mix">
           <option value="both">Gesang + Musik</option>
           <option value="vocals">nur Gesang</option>
-          <option value="instrumental">nur Musik</option>
+          <option value="instrumental">nur Musik (wie im Video)</option>
         </select>
       </label>
       <label>Tempo
@@ -44,6 +44,7 @@
       </label>
       <label>Zoom <input id="zoom" type="range" min="20" max="600" value="120"></label>
       <button id="btn-tap" title="Antipp-Modus (T)">Antippen</button>
+      <button id="btn-inst" title="Bereich „rein instrumental“ markieren (I): in der Zeitleiste ziehen. Was die Gesangsspur dort enthält (Summen, Begleitstimmen), ist im Video als Musik zu hören.">＋ Instrumental</button>
       <span class="spacer"></span>
       <span id="warn-info" class="muted"></span>
       <button id="btn-next-warn" title="Nächste Warnung (N)">Nächste Warnung</button>
@@ -86,6 +87,8 @@
         <div>mit <kbd>Umschalt</kbd>: 10 ms statt 50 ms</div>
         <div><kbd>T</kbd> Antipp-Modus: ab gewähltem Wort abspielen, bei jedem Wortanfang <kbd>Leertaste</kbd>, <kbd>Esc</kbd> beendet</div>
         <div><kbd>N</kbd> nächste Warnung</div>
+        <div><kbd>I</kbd> Bereich „rein instrumental“: in der Zeitleiste ziehen. Blaue Bereiche gehören im Video zur Musik
+          (Summen in der Gesangsspur bleibt hörbar); Ränder in der Wellenform ziehen, ✕ löscht</div>
         <div><kbd>Strg/⌘</kbd>+<kbd>Z</kbd> rückgängig</div>
         <div><kbd>+</kbd> / <kbd>−</kbd> Zoom</div>
         <div>Zeitleiste: Wort ziehen = verschieben, Rand ziehen = Anfang/Ende,
