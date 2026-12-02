@@ -1,6 +1,8 @@
 """Projektdatei work/<song>/project.json – die „Quelle der Wahrheit“ für einen
 Song: Quelle, Lyrics und die (von Hand korrigierbaren) Wortzeiten. Die SRT wird
-daraus exportiert."""
+daraus exportiert.
+
+Daneben metadata.json: Titel, Interpret und weitere Angaben zum Song."""
 
 from __future__ import annotations
 
@@ -8,12 +10,16 @@ import json
 import os
 import re
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 from .lyrics import parse_lyrics, read_lyrics_text
 from .paths import LYRICS_DIR
 
 PROJECT_FILE = "project.json"
+META_FILE = "metadata.json"
+# Angaben, die der Nutzer eingibt/ändern kann
+META_USER_FIELDS = ("title", "artist", "album", "year")
 LEGACY_SOURCE_FILE = ".source"      # ältere Ordner: gemerkte Quelle
 VERSION = 1
 
@@ -34,10 +40,24 @@ class Project:
     lyrics: str = ""
     language: str | None = None
     words: list[Word] = field(default_factory=list)
+    meta: dict = field(default_factory=dict)     # Inhalt von metadata.json
 
     @property
     def name(self) -> str:
         return self.folder.name
+
+    @property
+    def title(self) -> str:
+        return self.meta.get("title") or default_title(self.folder.name)
+
+    @property
+    def artist(self) -> str:
+        return self.meta.get("artist") or ""
+
+    @property
+    def display_name(self) -> str:
+        """„Interpret - Titel“ – z.B. als Dateiname für den Download."""
+        return f"{self.artist} - {self.title}" if self.artist else self.title
 
     @property
     def vocals(self) -> Path:
@@ -73,10 +93,42 @@ class Project:
             "words": [{**asdict(w), "start": round(w.start, 3), "end": round(w.end, 3)}
                       for w in self.words],
         }
-        path = self.folder / PROJECT_FILE
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(tmp, path)               # nie eine halb geschriebene Datei
+        _write_json(self.folder / PROJECT_FILE, data, indent=1)
+        self.save_meta()
+
+    def save_meta(self) -> None:
+        """Schreibt metadata.json: Nutzerangaben + aktuelle Kennzahlen des Songs."""
+        now = datetime.now().astimezone().isoformat(timespec="seconds")
+        m = self.meta
+        lines = sum(w.line_end for w in self.words)
+        if not m.get("duration") and self.vocals.exists():
+            try:
+                import soundfile
+                m["duration"] = round(soundfile.info(str(self.vocals)).duration, 2)
+            except Exception:
+                pass
+        video = self.video_path
+        data = {
+            "title": self.title,
+            "artist": self.artist,
+            "album": m.get("album") or "",
+            "year": m.get("year") or "",
+            "language": self.language,
+            "duration": round(m["duration"], 2) if m.get("duration") else None,
+            "source": self.source,
+            "source_title": m.get("source_title"),
+            "channel": m.get("channel"),
+            "lines": lines,
+            "words": len(self.words),
+            "stanzas": len({w.stanza for w in self.words}),
+            "alignment": m.get("alignment"),
+            "video": {"file": video.name, "rendered": m.get("video_rendered")}
+                     if video.exists() else None,
+            "created": m.get("created") or now,
+            "updated": now,
+        }
+        self.meta.update({k: v for k, v in data.items() if k not in ("video",)})
+        _write_json(self.folder / META_FILE, data, indent=2)
 
     @classmethod
     def load(cls, folder: Path) -> "Project":
@@ -86,7 +138,8 @@ class Project:
         data = json.loads(path.read_text(encoding="utf-8"))
         return cls(folder=folder, source=data.get("source"), lyrics=data.get("lyrics", ""),
                    language=data.get("language"),
-                   words=[Word(**w) for w in data.get("words", [])])
+                   words=[Word(**w) for w in data.get("words", [])],
+                   meta=read_meta(folder))
 
     @classmethod
     def import_legacy(cls, folder: Path) -> "Project":
@@ -110,7 +163,8 @@ class Project:
             tokens = [(text.rstrip("&?¶"), text[-1:] in "&?¶", 0) for _, _, text in entries]
             lyrics = lyrics or _lyrics_from_tokens(tokens)
         words = [Word(t, s, e, le, st) for (s, e, _), (t, le, st) in zip(entries, tokens)]
-        proj = cls(folder=folder, source=source, lyrics=lyrics, words=words)
+        proj = cls(folder=folder, source=source, lyrics=lyrics, words=words,
+                   meta=read_meta(folder))
         proj.save()
         return proj
 
@@ -187,3 +241,26 @@ def read_srt(path: Path) -> list[tuple[float, float, str]]:
         a, e = parts[1].split(" --> ")
         out.append((_parse_time(a), _parse_time(e), parts[2].strip()))
     return out
+
+
+def _write_json(path: Path, data, indent: int) -> None:
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=indent), encoding="utf-8")
+    os.replace(tmp, path)                   # nie eine halb geschriebene Datei
+
+
+def read_meta(folder: Path) -> dict:
+    try:
+        data = json.loads((folder / META_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    video = data.pop("video", None) or {}
+    if video.get("rendered"):
+        data["video_rendered"] = video["rendered"]
+    return data
+
+
+def default_title(folder_name: str) -> str:
+    """Titel aus dem Ordnernamen raten: der_pfahl_v2 → Der pfahl."""
+    t = re.sub(r"_v\d+$", "", folder_name).replace("_", " ").strip()
+    return t[:1].upper() + t[1:]

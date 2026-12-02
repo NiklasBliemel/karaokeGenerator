@@ -11,7 +11,9 @@
 <body>
   <header class="bar">
     <a href="/" title="Zur Song-Liste">← Songs</a>
-    <strong id="title">…</strong>
+    <button id="btn-meta" class="meta-btn" title="Titel, Interpret … bearbeiten">
+      <strong id="title">…</strong> <span id="artist" class="muted"></span> <span class="muted">✎</span>
+    </button>
     <span class="spacer"></span>
     <span id="save-status" class="muted">–</span>
     <button id="btn-undo" title="Rückgängig (Strg/⌘+Z)">↶</button>
@@ -92,6 +94,27 @@
       </div>
     </details>
   </main>
+
+  <dialog id="meta-dlg">
+    <form id="meta-form" method="dialog">
+      <h3>Song-Angaben</h3>
+      <label>Titel <input id="m-title" required></label>
+      <label>Interpret <input id="m-artist"></label>
+      <div class="row2">
+        <label>Album <input id="m-album"></label>
+        <label>Jahr <input id="m-year" size="6" inputmode="numeric"></label>
+      </div>
+      <p class="muted small">Gespeichert in <code>metadata.json</code>; Titel und Interpret
+        landen beim nächsten Rendern auch in der Videodatei und im Download-Namen.</p>
+      <p id="m-msg" class="small"></p>
+      <div class="dlg-buttons">
+        <button type="button" id="m-suggest" title="Aus YouTube bzw. den Datei-Tags übernehmen">Vorschlag aus der Quelle</button>
+        <span class="spacer"></span>
+        <button type="button" id="m-cancel">Abbrechen</button>
+        <button type="submit" class="primary">Speichern</button>
+      </div>
+    </form>
+  </dialog>
 
   <script src="/static/editor.js"></script>
 </body>

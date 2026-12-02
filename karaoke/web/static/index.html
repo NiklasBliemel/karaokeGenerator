@@ -33,7 +33,17 @@
       for (const p of list) {
         const li = document.createElement("li");
         const a = document.createElement("a");
-        a.className = "name"; a.href = "/edit/" + encodeURIComponent(p.name); a.textContent = p.name;
+        a.className = "name"; a.href = "/edit/" + encodeURIComponent(p.name);
+        const t = document.createElement("span"); t.textContent = p.title;
+        a.append(t);
+        if (p.artist) {
+          const ar = document.createElement("span"); ar.className = "artist"; ar.textContent = p.artist;
+          a.append(ar);
+        }
+        if (p.title.replace(/\s+/g, "_").toLowerCase() !== p.name.toLowerCase()) {
+          const f = document.createElement("span"); f.className = "folder"; f.textContent = p.name;
+          a.append(f);   // Ordnername nur zeigen, wenn er nicht dem Titel entspricht
+        }
         li.append(a);
         const meta = document.createElement("span");
         meta.className = "muted"; meta.textContent = fmtDate(p.modified);

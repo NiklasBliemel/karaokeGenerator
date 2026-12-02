@@ -22,13 +22,26 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from ..paths import CONFIG_FILE, LYRICS_DIR, WORK_DIR, load_config, pick_workdir
-from ..project import PROJECT_FILE, Project
+from ..project import META_USER_FIELDS, PROJECT_FILE, Project, default_title, read_meta
 
 STATIC = Path(__file__).parent / "static"
 FRAME = 0.02            # s: Auflösung der Lautstärkekurve (wie in align.py)
 
 app = FastAPI(title="Karaoke Generator")
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+
+
+@app.middleware("http")
+async def no_stale_pages(request: Request, call_next):
+    """Browser sollen Seiten/Skripte immer neu prüfen – nach einem Update gilt
+    sofort die neue Version (Audio/Video dürfen weiter zwischengespeichert werden)."""
+    response = await call_next(request)
+    path = request.url.path
+    if path.startswith("/static") or not path.startswith("/api"):
+        response.headers["Cache-Control"] = "no-cache"
+    return response
+
 
 _jobs: dict[str, dict] = {}
 _lock = threading.Lock()
@@ -88,8 +101,11 @@ def list_projects():
             if not has_proj and not (d / f"{d.name}.srt").exists():
                 continue
             video = d / "karaoke_video.mp4"
+            meta = read_meta(d)
             out.append({
                 "name": d.name,
+                "title": meta.get("title") or default_title(d.name),
+                "artist": meta.get("artist") or "",
                 "modified": max(f.stat().st_mtime for f in d.iterdir()) if any(d.iterdir()) else 0,
                 "has_video": video.exists(),
                 "video_outdated": video.exists() and has_proj
@@ -105,6 +121,7 @@ def get_project(name: str):
         "name": proj.name,
         "source": proj.source,
         "language": proj.language,
+        "meta": {k: proj.meta.get(k) or "" for k in META_USER_FIELDS} | {"title": proj.title},
         "lyrics": proj.lyrics,
         "words": [w.__dict__ for w in proj.words],
         "has_video": proj.video_path.exists(),
@@ -143,6 +160,39 @@ def save_words(name: str, body: WordsIn):
     return {"ok": True, "saved": time.time()}
 
 
+class MetaIn(BaseModel):
+    title: str
+    artist: str = ""
+    album: str = ""
+    year: str = ""
+
+
+@app.put("/api/projects/{name}/meta")
+def save_meta(name: str, body: MetaIn):
+    """Titel, Interpret usw. ändern (→ metadata.json)."""
+    proj = _project(name)
+    if not body.title.strip():
+        raise HTTPException(400, "Titel darf nicht leer sein")
+    proj.meta.update({k: getattr(body, k).strip()[:200] for k in META_USER_FIELDS})
+    proj.save_meta()
+    return {k: proj.meta.get(k) or "" for k in META_USER_FIELDS}
+
+
+@app.get("/api/projects/{name}/suggest-meta")
+def suggest_project_meta(name: str):
+    """Titel/Interpret aus der gemerkten Quelle (YouTube bzw. Datei-Tags) vorschlagen."""
+    proj = _project(name)
+    if not proj.source:
+        raise HTTPException(400, "Keine Quelle bekannt")
+    info = _source_info(proj.source_path())
+    # Sachangaben zur Quelle gleich merken; Titel/Interpret erst beim Speichern
+    extra = {k: info[k] for k in ("source_title", "channel") if info.get(k)}
+    if extra:
+        proj.meta.update(extra)
+        proj.save_meta()
+    return info
+
+
 @app.get("/api/projects/{name}/audio/{track}")
 def audio(name: str, track: str):
     if track not in ("vocals", "instrumental"):
@@ -178,7 +228,9 @@ def video(name: str):
     path = _folder(name) / "karaoke_video.mp4"
     if not path.exists():
         raise HTTPException(404, "Noch kein Video gerendert")
-    return FileResponse(path, media_type="video/mp4", filename=f"{name}.mp4")
+    proj = _project(name)
+    fname = re.sub(r'[\\/:*?"<>|]+', "", proj.display_name).strip() or name
+    return FileResponse(path, media_type="video/mp4", filename=f"{fname}.mp4")
 
 
 # --------------------------------------------------------------------------- #
@@ -281,22 +333,29 @@ def get_lyrics(name: str):
     return {"name": name, "text": read_lyrics_text(path)}
 
 
-@app.get("/api/title")
-def video_title(url: str):
-    """Titel eines YouTube-Videos – als Vorschlag für den Song-Namen."""
-    if not re.match(r"https?://", url):
-        raise HTTPException(400, "Keine URL")
+def _source_info(source: str) -> dict:
+    from ..media import source_info
+
     try:
-        out = subprocess.run(
-            [sys.executable, "-m", "yt_dlp", "--no-playlist", "--skip-download",
-             "--no-warnings", "--print", "title", url],
-            capture_output=True, text=True, timeout=30)
+        return source_info(source)
     except subprocess.TimeoutExpired:
         raise HTTPException(504, "Zeitüberschreitung")
-    title = out.stdout.strip().splitlines()[0] if out.stdout.strip() else ""
-    if not title:
-        raise HTTPException(400, "Kein Titel gefunden")
-    return {"title": title}
+    except Exception as exc:
+        raise HTTPException(400, str(exc))
+
+
+@app.get("/api/source-info")
+def source_info_url(url: str):
+    """Titel/Interpret zu einem YouTube-Link vorschlagen."""
+    if not re.match(r"https?://", url):
+        raise HTTPException(400, "Keine URL")
+    return _source_info(url)
+
+
+@app.get("/api/uploads/{uid}/info")
+def upload_info(uid: str):
+    """Titel/Interpret aus den Tags bzw. dem Namen einer hochgeladenen Datei."""
+    return _source_info(str(_upload_file(uid)))
 
 
 @app.put("/api/uploads/{filename}")
@@ -344,6 +403,8 @@ def safe_name(name: str) -> str:
 
 class PrepareIn(BaseModel):
     name: str
+    title: str = ""
+    artist: str = ""
     lyrics: str
     url: str | None = None          # YouTube-Link (oder Pfad auf dem Server)
     upload: str | None = None       # ID aus /api/uploads
@@ -355,9 +416,11 @@ class PrepareIn(BaseModel):
 def start_prepare(body: PrepareIn):
     from ..lyrics import parse_lyrics
 
-    name = safe_name(body.name)
+    if not body.title.strip():
+        raise HTTPException(400, "Bitte einen Titel angeben")
+    name = safe_name(body.name or body.title)
     if not name:
-        raise HTTPException(400, "Bitte einen Song-Namen angeben")
+        raise HTTPException(400, "Bitte einen Ordnernamen angeben")
     try:
         lines, _ = parse_lyrics(body.lyrics)
     except ValueError:
@@ -384,7 +447,8 @@ def start_prepare(body: PrepareIn):
         _jobs[job["id"]] = job
     _install_router()
     threading.Thread(target=_prepare_job,
-                     args=(job, folder, name, source, body.upload, body.lyrics, language, body.model),
+                     args=(job, folder, name, source, body.upload, body.lyrics, language, body.model,
+                           {"title": body.title.strip(), "artist": body.artist.strip()}),
                      daemon=True).start()
     return job
 
@@ -464,7 +528,7 @@ def _install_router() -> None:
 
 
 def _prepare_job(job: dict, folder: Path, name: str, source: str, upload: str | None,
-                 lyrics: str, language: str | None, model: str) -> None:
+                 lyrics: str, language: str | None, model: str, meta: dict) -> None:
     from ..cli import prepare, temp_dir
 
     tid = threading.get_ident()
@@ -474,7 +538,7 @@ def _prepare_job(job: dict, folder: Path, name: str, source: str, upload: str | 
             job.update(status="running", message="Starte …")
             with temp_dir(folder) as tmp:
                 proj, _ = prepare(source, lyrics, folder, tmp=tmp,
-                                  language=language, model=model)
+                                  language=language, model=model, meta=meta)
             if upload:                      # Datei in den Song-Ordner übernehmen
                 src = Path(source)
                 dest = folder / f"source{src.suffix.lower()}"

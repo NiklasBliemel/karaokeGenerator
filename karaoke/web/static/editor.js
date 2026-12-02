@@ -96,6 +96,9 @@ async function load() {
     fetch(api("/levels")).then(json).catch(() => null),
   ]);
   S.words = proj.words;
+  S.meta = proj.meta;
+  S.hasSource = !!proj.source;
+  showMeta();
   S.style = style;
   S.levels = levels;
   if (!S.words.length) throw new Error("Projekt enthält keine Wortzeiten");
@@ -700,8 +703,51 @@ $("btn-render").onclick = async () => {
 function showDownload() {
   $("render-box").hidden = false;
   const a = $("render-dl");
-  a.href = api("/video") + "?t=" + Date.now(); a.download = NAME + ".mp4"; a.hidden = false;
+  a.href = api("/video") + "?t=" + Date.now(); a.download = fileName() + ".mp4"; a.hidden = false;
 }
+
+// --------------------------------------------------------------------------
+// Titel / Interpret
+// --------------------------------------------------------------------------
+function fileName() {
+  const m = S.meta || {};
+  return ((m.artist ? m.artist + " - " : "") + (m.title || NAME)).replace(/[\\/:*?"<>|]+/g, "").trim() || NAME;
+}
+
+function showMeta() {
+  $("title").textContent = S.meta.title || NAME;
+  $("artist").textContent = S.meta.artist ? "– " + S.meta.artist : "(Interpret fehlt)";
+  document.title = `${S.meta.title || NAME} – Editor`;
+  if (!$("render-dl").hidden) $("render-dl").download = fileName() + ".mp4";
+}
+
+const metaFields = ["title", "artist", "album", "year"];
+$("btn-meta").onclick = () => {
+  for (const k of metaFields) $("m-" + k).value = S.meta[k] || "";
+  $("m-msg").textContent = "";
+  $("m-suggest").hidden = !S.hasSource;
+  $("meta-dlg").showModal();
+};
+$("m-cancel").onclick = () => $("meta-dlg").close();
+$("m-suggest").onclick = async () => {
+  $("m-msg").textContent = "Lese Angaben aus der Quelle …";
+  try {
+    const info = await fetch(api("/suggest-meta")).then(json);
+    for (const k of metaFields) if (info[k]) $("m-" + k).value = info[k];
+    $("m-msg").textContent = info.source_title ? `Vorschlag aus „${info.source_title}“` : "Übernommen";
+  } catch (e) { $("m-msg").textContent = "Keine Angaben gefunden: " + e.message; }
+};
+$("meta-form").onsubmit = async e => {
+  e.preventDefault();
+  const body = Object.fromEntries(metaFields.map(k => [k, $("m-" + k).value]));
+  try {
+    S.meta = await fetch(api("/meta"), {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    }).then(json);
+    showMeta();
+    $("meta-dlg").close();
+  } catch (ex) { $("m-msg").textContent = "Fehler: " + ex.message; }
+};
 
 // --------------------------------------------------------------------------
 // Hauptschleife

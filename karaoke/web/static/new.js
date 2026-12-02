@@ -2,7 +2,6 @@
 const $ = id => document.getElementById(id);
 const SECTION_RE = /^\s*[\[(].*[\])]\s*$/;
 let uploadId = null, uploadedFile = null;   // bereits hochgeladene Datei (für „erneut versuchen“)
-let nameTouched = false;
 
 async function json(r) {
   if (!r.ok) {
@@ -19,30 +18,46 @@ for (const r of document.querySelectorAll("input[name=kind]")) {
   r.onchange = () => { $("src-url").hidden = kind() !== "url"; $("src-file").hidden = kind() !== "file"; };
 }
 
-function suggestName(text) {
-  if (nameTouched && $("name").value.trim()) return;
-  const n = text.trim().replace(/\.[^.]+$/, "").replace(/\s+/g, "_").replace(/[^\p{L}\p{N}_-]+/gu, "")
-    .replace(/_+/g, "_").replace(/^[_-]+|[_-]+$/g, "").slice(0, 60);
-  if (n) $("name").value = n;
-}
-$("name").oninput = () => { nameTouched = true; };
+// Titel/Interpret: Vorschläge überschreiben nur, was der Nutzer nicht selbst getippt hat
+const touched = { title: false, artist: false, name: false };
+for (const id of ["title", "artist", "name"]) $(id).addEventListener("input", () => { touched[id] = true; });
+$("title").addEventListener("input", syncFolder);
 
+const slug = t => t.trim().replace(/\.[^.\s]{2,4}$/, "").replace(/\s+/g, "_")
+  .replace(/[^\p{L}\p{N}_-]+/gu, "").replace(/_+/g, "_").replace(/^[_-]+|[_-]+$/g, "").slice(0, 60);
+
+function syncFolder() {
+  if (!touched.name || !$("name").value.trim()) $("name").value = slug($("title").value);
+}
+
+function suggest(meta) {
+  for (const k of ["title", "artist"]) {
+    if (meta[k] && (!touched[k] || !$(k).value.trim())) { $(k).value = meta[k]; touched[k] = false; }
+  }
+  syncFolder();
+}
+
+// „Interpret - Titel.mp3“ → Vorschlag aus dem Dateinamen (Tags liest der Server beim Start)
 $("file").onchange = () => {
   const f = $("file").files[0];
-  if (f) suggestName(f.name);
+  if (!f) return;
+  const base = f.name.replace(/\.[^.]+$/, "").replace(/_/g, " ");
+  const m = base.split(/\s+[-–—]\s+/);
+  suggest(m.length > 1 ? { artist: m[0], title: m.slice(1).join(" - ") } : { title: base });
 };
 
-let titleFor = "";
+let infoFor = "";
 $("url").onchange = async () => {
   const url = $("url").value.trim();
-  if (!/^https?:\/\//.test(url) || url === titleFor || (nameTouched && $("name").value.trim())) return;
-  titleFor = url;
-  $("name").placeholder = "Lese Titel …";
+  if (!/^https?:\/\//.test(url) || url === infoFor) return;
+  infoFor = url;
+  $("meta-hint").textContent = "Lese Angaben von YouTube …";
   try {
-    const { title } = await fetch("/api/title?url=" + encodeURIComponent(url)).then(json);
-    suggestName(title);
-  } catch {}
-  $("name").placeholder = "z. B. der_pfahl";
+    const info = await fetch("/api/source-info?url=" + encodeURIComponent(url)).then(json);
+    suggest(info);
+    $("meta-hint").textContent = info.source_title
+      ? `Vorschlag aus „${info.source_title}“ – bei Bedarf korrigieren.` : "";
+  } catch (ex) { $("meta-hint").textContent = "Keine Angaben gefunden: " + ex.message; }
 };
 
 function lyricsStats() {
@@ -68,7 +83,8 @@ $("lyrics-file").onchange = async () => {
   }
   const { text } = await fetch("/api/lyrics/" + encodeURIComponent(n)).then(json);
   $("lyrics").value = text; lyricsStats();
-  if (!nameTouched || !$("name").value.trim()) { $("name").value = n; }
+  if (!$("title").value.trim()) { $("title").value = n.replace(/_/g, " "); touched.title = false; }
+  if (!touched.name || !$("name").value.trim()) { $("name").value = n; touched.name = true; }
   $("lyrics-file").value = "";
 };
 
@@ -92,14 +108,15 @@ $("form").onsubmit = async e => {
   const err = $("form-error");
   err.hidden = true;
   const body = {
-    name: $("name").value, lyrics: $("lyrics").value,
+    name: $("name").value, title: $("title").value, artist: $("artist").value,
+    lyrics: $("lyrics").value,
     language: $("language").value.trim() || null, model: $("model").value,
   };
   const file = $("file").files[0];
   const fail = msg => { err.textContent = msg; err.hidden = false; };
   if (kind() === "url" && !$("url").value.trim()) return fail("Bitte einen YouTube-Link eingeben.");
   if (kind() === "file" && !file) return fail("Bitte eine Video- oder Audiodatei wählen.");
-  if (!body.name.trim()) return fail("Bitte einen Namen eingeben.");
+  if (!body.title.trim()) return fail("Bitte einen Titel eingeben.");
   if (!$("lyrics").value.trim()) return fail("Bitte die Lyrics einfügen.");
 
   showProgress(kind() === "file");

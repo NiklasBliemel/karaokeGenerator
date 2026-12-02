@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+from datetime import datetime
 import shutil
 import sys
 import tempfile
@@ -42,12 +43,17 @@ def _remembered_source(folder: Path) -> str | None:
 
 def prepare(source: str | None, lyrics_text: str, folder: Path, *, tmp: Path,
             language=None, model="auto", device="auto", separator="auto",
-            no_separate=False):
-    """Erzeugt/aktualisiert <folder>/project.json und die SRT.
-    Gibt (Projekt, Quelldatei) zurück; eine heruntergeladene Quelle liegt in tmp."""
+            no_separate=False, meta: dict | None = None):
+    """Erzeugt/aktualisiert <folder>/project.json, metadata.json und die SRT.
+    meta: Nutzerangaben wie title/artist (fehlende werden aus YouTube-Angaben bzw.
+    Datei-Tags vorgeschlagen). Gibt (Projekt, Quelldatei) zurück; eine
+    heruntergeladene Quelle liegt in tmp."""
+    import json
     from .align import align, fit_to_vocals
     from .lyrics import parse_lyrics
-    from .media import device_name, extract_audio, fetch_media, resolve_device, separate_vocals
+    from .media import (device_name, extract_audio, fetch_media, resolve_device,
+                        separate_vocals, source_info, suggest_meta)
+    from .project import read_meta
 
     lines, stanzas = parse_lyrics(lyrics_text)
     print(f"Ordner: {folder}")
@@ -66,10 +72,23 @@ def prepare(source: str | None, lyrics_text: str, folder: Path, *, tmp: Path,
     stored = source                         # Datei im Song-Ordner: relativ merken
     if Path(source).is_file() and Path(source).resolve().parent == folder.resolve():
         stored = Path(source).name
-    proj = Project(folder=folder, source=stored, lyrics=lyrics_text, language=language)
+    proj = Project(folder=folder, source=stored, lyrics=lyrics_text, language=language,
+                   meta=read_meta(folder))   # mit --reuse: bisherige Angaben behalten
 
     print("[1/3] Quelle")
     media = fetch_media(source, tmp)
+    try:                                    # Vorschläge für Titel, Interpret, Dauer …
+        info_json = tmp / "video.info.json"
+        found = (suggest_meta(json.loads(info_json.read_text(encoding="utf-8")))
+                 if info_json.exists() else source_info(str(media)))
+    except Exception:
+        found = {}
+    given = {k: v for k, v in (meta or {}).items() if v}
+    for k, v in found.items():
+        if v and (k not in ("title", "artist", "album", "year") or not proj.meta.get(k)):
+            proj.meta[k] = v
+    proj.meta.update(given)
+    print(f"  Titel: {proj.title}" + (f" – Interpret: {proj.artist}" if proj.artist else ""))
     print("[2/3] Gesangstrennung")
     if no_separate:
         vocals = extract_audio(media, tmp)
@@ -79,6 +98,8 @@ def prepare(source: str | None, lyrics_text: str, folder: Path, *, tmp: Path,
     else:
         separate_vocals(extract_audio(media, tmp), folder, device, separator)
         vocals = proj.vocals
+        proj.meta["separator"] = (separator if separator != "auto"
+                                  else "roformer" if device == "cuda" else "demucs")
     print("[3/3] Ausrichtung")
     words, proj.language = align(vocals, lines, stanzas, model, language, device)
     if not no_separate:                     # im vollen Mix gibt es keine Gesangspausen
@@ -86,6 +107,10 @@ def prepare(source: str | None, lyrics_text: str, folder: Path, *, tmp: Path,
         print(f"  Korrektur anhand der Gesangsspur: {rejoined} abgerutschte Wörter "
               f"zurückgeholt, {moved} aus Pausen verschoben, {trimmed} Wortenden gekürzt")
     proj.words = words
+    proj.meta["alignment"] = {"model": model,
+                              "separator": "keine" if no_separate else proj.meta.get("separator")
+                              or (proj.meta.get("alignment") or {}).get("separator"),
+                              "date": datetime.now().astimezone().isoformat(timespec="seconds")}
     proj.save()
     srt = proj.export_srt(end_of_line())
     print(f"Projekt gespeichert: {folder / PROJECT_FILE}\nSRT: {srt}")
@@ -110,7 +135,12 @@ def render(proj: Project, *, media: Path | None = None, tmp: Path, offset=0.0,
              for w in proj.words]
     render_video(words, proj.video_path, config, media,
                  proj.instrumental if proj.instrumental.exists() else None,
-                 use_gpu=resolve_device(device) == "cuda", progress=progress)
+                 use_gpu=resolve_device(device) == "cuda", progress=progress,
+                 metadata={"title": proj.title, "artist": proj.artist,
+                           "album": proj.meta.get("album"), "date": proj.meta.get("year"),
+                           "comment": "Karaoke-Version"})
+    proj.meta["video_rendered"] = datetime.now().astimezone().isoformat(timespec="seconds")
+    proj.save_meta()
     print(f"Video: {proj.video_path}")
     return proj.video_path
 
@@ -121,6 +151,8 @@ def _add_prepare_args(p: argparse.ArgumentParser) -> None:
                    "(mit --reuse weglassbar: die gemerkte Quelle wird verwendet)")
     p.add_argument("lyrics", nargs="?",
                    help="Lyrics-Datei (Pfad) oder nur der Name aus dem lyrics-Ordner")
+    p.add_argument("--title", help="Titel des Songs (Standard: von YouTube bzw. aus dem Namen)")
+    p.add_argument("--artist", help="Interpret (Standard: von YouTube bzw. aus den Datei-Tags)")
     p.add_argument("-l", "--language", help="Sprachcode, z.B. de oder en (Standard: automatisch)")
     p.add_argument("-m", "--model", default="auto",
                    help="Whisper-Modell: tiny/base/small/medium/large-v3 (Standard: medium)")
@@ -201,7 +233,8 @@ def main(argv=None) -> None:
     with temp_dir(folder) as tmp:
         proj, media = prepare(args.source, lyrics_text, folder, tmp=tmp,
                               language=args.language, model=args.model, device=args.device,
-                              separator=args.separator, no_separate=args.no_separate)
+                              separator=args.separator, no_separate=args.no_separate,
+                              meta={"title": args.title, "artist": args.artist})
         if args.cmd == "run":
             render(proj, media=media, tmp=tmp, offset=args.offset, config=args.config,
                    device=args.device, marker=args.marker, strip_punct=args.strip_punct)

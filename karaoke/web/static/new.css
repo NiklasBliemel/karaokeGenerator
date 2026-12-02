@@ -34,3 +34,6 @@ details summary { cursor: pointer; }
 .progress.wide { width: 100%; height: 10px; background: var(--line); border-radius: 99px; overflow: hidden; }
 #pg-bar { height: 100%; width: 0; background: var(--accent); transition: width .4s; }
 .log { max-height: 260px; overflow: auto; font-size: 12px; background: var(--bg); padding: 8px; border-radius: 6px; }
+.grid2.tight { margin-top: 0; }
+.folder { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+.folder input { width: auto !important; flex: 1; max-width: 320px; padding: 2px 8px; font-size: 12px; }

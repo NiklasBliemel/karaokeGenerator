@@ -380,11 +380,13 @@ def pick_encoder(use_gpu: bool) -> list[str]:
 
 
 def render_video(words, out: Path, style_path: Path, media: Path,
-                 audio: Path | None, use_gpu: bool = False, progress=None) -> None:
+                 audio: Path | None, use_gpu: bool = False, progress=None,
+                 metadata: dict | None = None) -> None:
     """Rendert karaoke_video.mp4: abgedunkeltes Originalvideo + Karaoke-Text.
     Python zeichnet nur den schmalen Textstreifen; ffmpeg dunkelt ab, legt den
     Streifen drüber und kodiert – das Originalvideo wird nie in Python geladen.
-    progress: optional, wird mit dem Fortschritt 0…1 aufgerufen."""
+    progress: optional, wird mit dem Fortschritt 0…1 aufgerufen.
+    metadata: optional, z.B. title/artist – wird in die MP4-Datei geschrieben."""
     style = Style.load(style_path)
     print(f"  Schrift: {Path(style.font_path).name if style.font_path else 'Standard'}")
     info = probe(media)
@@ -431,6 +433,7 @@ def render_video(words, out: Path, style_path: Path, media: Path,
            f"[0:v]setpts=PTS-STARTPTS,{darken}[bg];[1:v]setpts=PTS-STARTPTS[txt];"
            f"[bg][txt]overlay=0:{band_top}:eof_action=pass:format=auto,format=yuv420p[v]",
            "-map", "[v]", *audio_map, *enc, "-c:a", "aac", "-b:a", "192k",
+           *[a for k, v in (metadata or {}).items() if v for a in ("-metadata", f"{k}={v}")],
            "-movflags", "+faststart", str(out)]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     canvas = np.zeros((band_h, W, 4), dtype=np.uint8)

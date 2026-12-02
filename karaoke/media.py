@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -53,7 +55,7 @@ def fetch_media(source: str, tmp: Path) -> Path:
         subprocess.run(
             [sys.executable, "-m", "yt_dlp", "--no-playlist", "--quiet", "--progress",
              "-f", "bv*+ba/b", "-S", "vcodec:h264,ext:mp4:m4a",
-             "--merge-output-format", "mp4", "-o", str(media), source],
+             "--merge-output-format", "mp4", "--write-info-json", "-o", str(media), source],
             check=True,
         )
     except subprocess.CalledProcessError:
@@ -154,3 +156,60 @@ def _separate_demucs(audio: Path, workdir: Path, device: str) -> None:
     sf.write(workdir / "vocals.wav", np.ascontiguousarray(vocals.T), model.samplerate)
     sf.write(workdir / "instrumental.wav", np.ascontiguousarray(instrumental.T),
              model.samplerate)
+
+
+# --------------------------------------------------------------------------- #
+# Titel / Interpret vorschlagen
+# --------------------------------------------------------------------------- #
+_NOISE_RE = re.compile(
+    r"\s*[\(\[][^\)\]]*(official|video|audio|lyrics?|hd|4k|remaster|visuali[sz]er|"
+    r"musikvideo|clip)[^\)\]]*[\)\]]", re.I)
+
+
+def suggest_meta(info: dict) -> dict:
+    """Titel/Interpret aus YouTube-Angaben (yt-dlp-JSON) oder Datei-Tags ableiten."""
+    title = (info.get("track") or "").strip()
+    artists = info.get("artists") or []
+    artist = (artists[0] if len(artists) == 1 else
+              info.get("artist") or info.get("creator") or "").replace("，", ", ").strip()
+    raw = (info.get("title") or "").strip()
+    if not title:
+        clean = _NOISE_RE.sub("", raw).strip()
+        for sep in (" - ", " – ", " — "):
+            if sep in clean and not artist:
+                artist, title = (x.strip() for x in clean.split(sep, 1))
+                break
+        title = title or clean
+    if not artist:
+        up = (info.get("uploader") or info.get("channel") or "").strip()
+        artist = re.sub(r"\s*-\s*Topic$", "", up)
+    year = info.get("release_year")         # Upload-Jahr wäre bei alten Liedern falsch
+    return {
+        "title": title, "artist": artist, "album": (info.get("album") or "").strip(),
+        "year": str(year or ""), "source_title": raw or None,
+        "channel": info.get("channel") or info.get("uploader"),
+        "duration": info.get("duration"),
+    }
+
+
+def source_info(source: str) -> dict:
+    """Angaben zu einem YouTube-Link (ohne Download) oder einer lokalen Datei."""
+    local = Path(source).expanduser()
+    if local.is_file():
+        out = subprocess.run(["ffprobe", "-v", "error", "-show_entries",
+                              "format=duration:format_tags", "-of", "json", str(local)],
+                             capture_output=True, text=True)
+        fmt = json.loads(out.stdout or "{}").get("format", {})
+        tags = {k.lower(): v for k, v in (fmt.get("tags") or {}).items()}
+        info = {"track": tags.get("title"), "artist": tags.get("artist"),
+                "album": tags.get("album"), "release_year": (tags.get("date") or "")[:4] or None,
+                "title": tags.get("title") or local.stem.replace("_", " "),
+                "duration": float(fmt["duration"]) if fmt.get("duration") else None}
+        return suggest_meta(info)
+    out = subprocess.run(
+        [sys.executable, "-m", "yt_dlp", "--no-playlist", "--skip-download", "--no-warnings",
+         "--dump-single-json", source],
+        capture_output=True, text=True, timeout=60)
+    if out.returncode != 0 or not out.stdout.strip():
+        raise RuntimeError("Keine Angaben zum Video gefunden – Link prüfen")
+    return suggest_meta(json.loads(out.stdout))

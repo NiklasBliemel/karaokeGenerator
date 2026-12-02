@@ -70,7 +70,7 @@ Am einfachsten über die Oberfläche im Browser:
 uv run karaoke.py ui
 ```
 
-1. **+ Neuer Song**: YouTube-Link einfügen oder eine Video-/Audiodatei wählen, Namen vergeben, Lyrics einfügen (oder aus `lyrics/` laden) → **Start**.
+1. **+ Neuer Song**: YouTube-Link einfügen oder eine Video-/Audiodatei wählen, **Titel und Interpret** prüfen (werden von YouTube bzw. aus dem Dateinamen vorgeschlagen), Lyrics einfügen (oder aus `lyrics/` laden) → **Start**.
 2. Download, Gesangstrennung und Ausrichtung laufen im Hintergrund mit Fortschrittsanzeige (die Seite darf geschlossen werden). Danach öffnet sich der Editor.
 3. Wortzeiten prüfen und nachbessern (siehe [Editor](#editor-wortzeiten-prüfen-und-nachbessern)) → **Video rendern** → Download.
 
@@ -117,6 +117,7 @@ Ergebnis in `work/songname/` (bei erneutem `prepare` ohne `--reuse`: `songname_v
 | Datei | Inhalt |
 |---|---|
 | `project.json` | Projektdatei: Quelle, Lyrics und alle Wortzeiten – die Grundlage für Editor und `render` |
+| `metadata.json` | Titel, Interpret, Album, Jahr, Sprache, Dauer, Quelle, Anzahl Zeilen/Wörter, Ausrichtung (Modell, Trennverfahren), Zeitpunkt des letzten Renderns |
 | `songname.srt` | wortgenaue Untertitel (aus `project.json` erzeugt) |
 | `karaoke_video.mp4` | fertiges Karaoke-Video (H.264, ca. 15–30 MB pro Song) |
 | `instrumental.wav` | Musik ohne Gesang |
@@ -140,6 +141,7 @@ Der Browser öffnet sich mit der Song-Liste (`http://127.0.0.1:8000`); jeder Son
 - **Warnungen**: auffällige Wörter (sehr kurz, in Stille, lange Lücke) sind markiert; „Nächste Warnung“ (`N`) springt direkt hin.
 - **Antipp-Modus** (`T`): spielt ab dem gewählten Wort und setzt bei jedem Druck auf die Leertaste den Anfang des nächsten Worts – oft der schnellste Weg, eine ganze Zeile neu zu timen.
 - **Tasten**: Leertaste Abspielen, ←/→ Wort wählen, `A`/`S` Anfang −/+ 50 ms, `D`/`F` Ende −/+ 50 ms (mit Umschalt 10 ms), `L` Zeile abspielen, Strg/⌘+Z rückgängig. Alle Tasten stehen unten im Editor.
+- **Titel und Interpret**: Klick auf den Titel oben links (auch für ältere Songs; „Vorschlag aus der Quelle“ holt die Angaben von YouTube). Sie landen in `metadata.json`, beim Rendern in der Videodatei und im Download-Namen („Interpret - Titel.mp4“).
 - Änderungen werden automatisch gespeichert (`project.json` und SRT). **Video rendern** erzeugt das Video und bietet es danach zum Download an.
 
 **Vom Mac aus auf dem PC arbeiten:** Auf dem Rechner mit Grafikkarte `uv run karaoke.py ui --lan` starten, dann im Browser des Macs die angezeigte Adresse öffnen (z.B. `http://192.168.178.41:8000`). Neue Songs (auch Dateien vom Mac, die hochgeladen werden), Trennung, Ausrichtung und Rendern laufen dann auf dem PC; das fertige Video landet per Download direkt auf dem Mac. Ohne Passwort – nur im eigenen Heimnetz verwenden.
@@ -150,6 +152,7 @@ Der Browser öffnet sich mit der Song-Liste (`http://127.0.0.1:8000`); jeder Son
 
 | Option | Wirkung |
 |---|---|
+| `--title "…"` / `--artist "…"` | Titel und Interpret (Standard: von YouTube bzw. aus den Datei-Tags) |
 | `-l de` | Sprache (weglassen = automatisch erkennen) |
 | `--reuse` | neuesten Ordner wiederverwenden: Trennung wird übersprungen. Der Link bzw. die Datei kann dabei weggelassen werden (die Quelle steht in `project.json`) |
 | `-m large-v3` | genaueres, langsameres Whisper-Modell (Standard: `medium`) |
