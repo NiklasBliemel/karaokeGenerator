@@ -35,34 +35,68 @@ def _word_times(result, tokens: list[str]) -> list[tuple[float, float]]:
     return times
 
 
+def vocal_onset(audio, sr: int, block: float = 0.5, below: float = 12.0, sustain: int = 3) -> float:
+    """Beginn des kräftigen Gesangs: erste 1,5 s, die durchgehend höchstens 12 dB
+    unter dem lauten Gesang liegen. Davor ist in der Gesangsspur oft nur leises
+    Übersprechen der Instrumente – dort sucht Whisper sonst die ersten Zeilen."""
+    import numpy as np
+
+    hop = int(sr * block)
+    n = len(audio) // hop
+    if n < sustain:
+        return 0.0
+    db = 20 * np.log10(np.sqrt((audio[:n * hop].astype(np.float64).reshape(n, hop) ** 2).mean(1)) + 1e-9)
+    strong = db >= np.percentile(db, 95) - below
+    for k in range(n - sustain + 1):
+        if strong[k:k + sustain].all():
+            return k * block
+    return 0.0
+
+
 def _realign_collapsed(model, audio, sr: int, tokens: list[str],
                        times: list[tuple[float, float]], language) -> int:
     """Whisper schiebt manchmal mehrere Wörter auf denselben Zeitpunkt (typisch:
-    eine wiederholte Zeile). Der richtige Gesang liegt dann zwischen dem Wort
-    davor und dem Wort danach – je nach Fall vor oder hinter dem Zeitpunkt.
+    eine wiederholte Zeile oder die ersten Zeilen nach einem langen Intro). Der
+    richtige Gesang liegt dann zwischen dem Wort davor und dem Wort danach.
     Die Gruppe wird deshalb samt Vorgänger- und Folgewort (die meist die Zeit
-    der Gruppe abbekommen haben) nur auf diesem Abschnitt neu ausgerichtet."""
-    fixed, i, n = 0, 0, len(tokens)
-    while i < n:
-        j = i
-        while j < n and times[j][1] - times[j][0] < COLLAPSED:
-            j += 1
-        if j - i < 2:
-            i = max(j, i + 1)
-            continue
-        g0, g1 = max(0, i - 1), min(n, j + 1)  # + Vorgänger- und Folgewort
-        t0 = times[g0][0] if g0 < i else 0.0
-        t1 = times[g1][0] if g1 < n else len(audio) / sr
-        if t1 - t0 >= 0.5:
-            res = model.align(audio[int(t0 * sr):int(t1 * sr)],
-                              " ".join(tokens[g0:g1]), language=language)
-            new = _word_times(res, tokens[g0:g1])
-            still = sum(e - s < COLLAPSED for s, e in new)
-            if still < j - i:
-                times[g0:g1] = [(s + t0, e + t0) for s, e in new]
-                fixed += j - i - still
-        i = g1
-    return fixed
+    der Gruppe abbekommen haben) nur auf diesem Abschnitt neu ausgerichtet:
+    - einzelne Wörter zwischen zwei zusammengefallenen gehören mit zur Gruppe,
+    - am Liedanfang beginnt der Abschnitt erst kurz vor dem kräftigen Gesang,
+    - bis zu drei Durchgänge, solange sich etwas verbessert."""
+    n = len(tokens)
+    start = max(0.0, vocal_onset(audio, sr) - 1.0)
+    col = lambda k: times[k][1] - times[k][0] < COLLAPSED
+    total = 0
+    for _ in range(3):
+        fixed, i = 0, 0
+        while i < n:
+            j = i
+            while j < n and col(j):
+                j += 1
+            if j - i < 2:
+                i = max(j, i + 1)
+                continue
+            while j + 1 < n and col(j + 1):     # ein Wort Abstand: gleiche Gruppe
+                j += 2
+                while j < n and col(j):
+                    j += 1
+            g0, g1 = max(0, i - 1), min(n, j + 1)  # + Vorgänger- und Folgewort
+            t0 = times[g0][0] if g0 < i else start
+            t1 = times[g1][1] if g1 < n else len(audio) / sr
+            if t1 - t0 >= 0.5:
+                res = model.align(audio[int(t0 * sr):int(t1 * sr)],
+                                  " ".join(tokens[g0:g1]), language=language)
+                new = _word_times(res, tokens[g0:g1])
+                before = sum(col(k) for k in range(g0, g1))
+                still = sum(e - s < COLLAPSED for s, e in new)
+                if still < before:
+                    times[g0:g1] = [(s + t0, e + t0) for s, e in new]
+                    fixed += before - still
+            i = g1
+        total += fixed
+        if not fixed:
+            break
+    return total
 
 
 def detect_language(model, audio, sr: int) -> str:
