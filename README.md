@@ -84,6 +84,19 @@ bash mac/make_app.sh
 
 ausführen. Das legt `Karaoke Generator.app` in `~/Applications` an (Start per Doppelklick, Spotlight oder Launchpad). Ein eigenes Icon als `config/app_icon.png` ablegen (bleibt lokal), sonst bekommt die App das Standard-Icon. Solange das Programm läuft, steht die App im Dock: Klick aufs Symbol öffnet den Browser erneut, „Beenden“ im Dock oder der Knopf in der Oberfläche beendet es. Protokoll: `~/Library/Logs/KaraokeGenerator.log`. Wird der Projektordner verschoben, das Skript erneut ausführen.
 
+**App mit PC (Grafikkarte):** Mit
+
+```
+bash mac/make_app.sh --remote niiklas
+```
+
+(SSH-Host aus `~/.ssh/config`; Projektordner dort `~/karaokeGenerator`, sonst `--remote-dir`) prüft die App beim Start, ob der PC erreichbar ist. Wenn ja, startet sie das Programm auf dem PC und öffnet es über einen SSH-Tunnel (`http://127.0.0.1:8001`) – Trennung, Ausrichtung und Rendern laufen dann dort. Ist der PC aus, läuft alles wie gewohnt auf dem Mac (Hinweis oben rechts). Beim Beenden (Dock oder Knopf) wird das Programm auch auf dem PC beendet und der Tunnel geschlossen.
+
+- Die Passphrase des SSH-Schlüssels wird einmal pro Start in einem Dialog abgefragt. Wer das nicht möchte: in `~/.ssh/config` unter `Host *` die Zeilen `UseKeychain yes` und `AddKeysToAgent yes` eintragen und einmal `ssh-add --apple-use-keychain ~/.ssh/<schlüssel>` ausführen.
+- Auf dem PC muss der Code aktuell sein (`git pull && uv sync`), Schrift und `config.json` müssen dort ebenfalls liegen.
+- Songs, die auf dem PC entstehen oder bearbeitet werden, liegen in dessen `work/` – mit `karaoke-sync` abgleichen und denselben Song nicht gleichzeitig auf beiden Rechnern bearbeiten.
+- Protokoll auf dem PC: `~/.cache/karaoke-ui.log`.
+
 Hochgeladene Dateien landen als `source.*` im Song-Ordner (der Browser kann auf einem anderen Rechner laufen), die Lyrics zusätzlich als `lyrics/<Name>.txt`. Die Sprache wird automatisch erkannt; unter „Erweitert“ lassen sich Sprache und Whisper-Modell festlegen.
 
 ### Im Terminal
