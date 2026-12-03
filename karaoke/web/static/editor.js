@@ -150,12 +150,24 @@ const lineEnd = l => S.words[l.b].end;
 // Änderungen, Verlauf, Speichern
 // --------------------------------------------------------------------------
 function snapshot() {
-  return JSON.stringify({ w: S.words.map(w => [w.text, w.start, w.end]), r: S.ranges.map(r => [r.a, r.b]) });
+  return JSON.stringify({ w: S.words.map(w => [w.text, w.start, w.end, w.line_end, w.stanza]),
+                          r: S.ranges.map(r => [r.a, r.b]) });
 }
 function restore(snap) {
   const { w, r } = JSON.parse(snap);
-  w.forEach(([text, start, end], i) => Object.assign(S.words[i], { text, start, end }));
+  const same = w.length === S.words.length
+    && w.every(([text, , , le, st], i) => S.words[i].text === text && S.words[i].line_end === le && S.words[i].stanza === st);
+  if (same) w.forEach(([text, start, end], i) => Object.assign(S.words[i], { text, start, end }));
+  else S.words = w.map(([text, start, end, line_end, stanza]) => ({ text, start, end, line_end, stanza }));
   S.ranges = r.map(([a, b]) => ({ a, b }));
+  if (!same) rebuild();
+}
+/* Nach Änderungen an Wörtern/Zeilen: Zeilen, Lyrics und Vorschau neu aufbauen. */
+function rebuild() {
+  S.words[S.words.length - 1].line_end = true;
+  buildLines(); buildLyrics(); buildPreview();
+  S.curLine = -1;
+  S.sel = clamp(S.sel, 0, S.words.length - 1);
 }
 function pushHistory() {
   S.hist.push(snapshot());
@@ -164,11 +176,11 @@ function pushHistory() {
 }
 function undo() {
   if (!S.hist.length) return;
-  S.fut.push(snapshot()); restore(S.hist.pop()); changed();
+  S.fut.push(snapshot()); restore(S.hist.pop()); S._sched = null; changed();
 }
 function redo() {
   if (!S.fut.length) return;
-  S.hist.push(snapshot()); restore(S.fut.pop()); changed();
+  S.hist.push(snapshot()); restore(S.fut.pop()); S._sched = null; changed();
 }
 
 /* Reihenfolge erhalten: Nachbarn werden weggeschoben statt überlappt. */
@@ -205,7 +217,8 @@ async function save() {
   try {
     await fetch(api("/words"), {
       method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ words: S.words.map(w => ({ text: w.text, start: w.start, end: w.end })),
+      body: JSON.stringify({ words: S.words.map(w => ({ text: w.text, start: w.start, end: w.end,
+                                                         line_end: !!w.line_end, stanza: w.stanza ?? 0 })),
                              instrumental_ranges: S.ranges.map(r => [r.a, r.b]) }),
     }).then(json);
     setStatus("Gespeichert ✓", "muted");
@@ -296,17 +309,138 @@ function buildLyrics() {
     }
     stanzaDiv.append(div);
   });
-  box.addEventListener("click", e => {
-    const i = e.target.dataset?.i; if (i === undefined) return;
-    select(+i); Player.seek(Math.max(0, S.words[+i].start - 0.3));
+}
+$("lyrics").addEventListener("click", e => {
+  const i = e.target.dataset?.i; if (i === undefined) return;
+  select(+i); Player.seek(Math.max(0, S.words[+i].start - 0.3));
+});
+$("lyrics").addEventListener("dblclick", e => {
+  const i = e.target.dataset?.i; if (i === undefined) return;
+  const t = prompt("Wort ändern – mehrere Wörter mit Leerzeichen, leer = Wort löschen:", S.words[+i].text);
+  if (t !== null) setWordText(+i, t);
+});
+
+// --------------------------------------------------------------------------
+// Wörter und Zeilen löschen / hinzufügen
+// --------------------------------------------------------------------------
+function structural(fn) { pushHistory(); fn(); rebuild(); S._sched = null; changed(); select(S.sel, true); }
+
+/* Text eines Worts setzen: mehrere Wörter teilen sich seine Zeit, leer löscht es. */
+function setWordText(i, text) {
+  const parts = text.trim().split(/\s+/).filter(Boolean);
+  if (!parts.length) return deleteWords(i, i);
+  if (parts.length === 1) {
+    if (parts[0] === S.words[i].text) return;
+    edit(() => { S.words[i].text = parts[0]; }, i);
+    buildLyrics(); buildPreview(); updateLyricsClasses();
+    return;
+  }
+  structural(() => {
+    const w = S.words[i], n = parts.length, d = (w.end - w.start) / n;
+    const neu = parts.map((t, k) => ({ text: t, start: w.start + k * d, end: w.start + (k + 1) * d - (k < n - 1 ? 0.01 : 0),
+                                       line_end: k === n - 1 && w.line_end, stanza: w.stanza }));
+    S.words.splice(i, 1, ...neu);
+    S.sel = i;
   });
-  box.addEventListener("dblclick", e => {
-    const i = e.target.dataset?.i; if (i === undefined) return;
-    const t = prompt("Schreibweise ändern (ein Wort, ohne Leerzeichen):", S.words[+i].text);
-    if (t && t.trim() && !/\s/.test(t.trim())) {
-      edit(() => { S.words[+i].text = t.trim(); }, +i);
-      e.target.textContent = t.trim(); buildPreview();
-    }
+}
+
+function deleteWords(a, b) {
+  if (b - a + 1 >= S.words.length) { alert("Mindestens ein Wort muss bleiben."); return; }
+  structural(() => {
+    const lastWasEnd = S.words[b].line_end;
+    // letztes Wort einer Zeile weg → das Wort davor (gleiche Zeile) beendet die Zeile
+    if (lastWasEnd && a > 0 && !S.words[a - 1].line_end) S.words[a - 1].line_end = true;
+    S.words.splice(a, b - a + 1);
+    S.sel = Math.min(a, S.words.length - 1);
+  });
+}
+function deleteWord() { deleteWords(S.sel, S.sel); }
+function deleteLine() {
+  const l = S.lines[S.lineOf[S.sel]];
+  const txt = S.words.slice(l.a, l.b + 1).map(w => w.text).join(" ");
+  if (confirm(`Zeile löschen?\n\n${txt}`)) deleteWords(l.a, l.b);
+}
+
+/* Neue Wörter in die Lücke t0…t1 legen (anteilig nach Länge). */
+function placeWords(parts, t0, t1, stanza) {
+  const wts = parts.map(t => Math.max(2, t.length)), sum = wts.reduce((x, y) => x + y, 0);
+  let c = 0;
+  return parts.map((text, k) => {
+    const a = t0 + (t1 - t0) * c / sum; c += wts[k];
+    return { text, start: a, end: Math.max(a + MIN, t0 + (t1 - t0) * c / sum - 0.02), line_end: false, stanza };
+  });
+}
+function askWords(msg) {
+  const t = prompt(msg);
+  return t === null ? null : t.trim().split(/\s+/).filter(Boolean);
+}
+
+/* Wörter hinter dem gewählten Wort in dieselbe Zeile einfügen. */
+function addWord() {
+  const parts = askWords("Neues Wort hinter „" + S.words[S.sel].text + "“ (mehrere mit Leerzeichen):");
+  if (!parts || !parts.length) return;
+  const i = S.sel, w = S.words[i], next = S.words[i + 1];
+  let t0 = w.end + 0.02, t1 = Math.min(next ? next.start - 0.02 : S.duration, t0 + 0.5 * parts.length);
+  if (t1 - t0 < 0.12 * parts.length) {         // keine Lücke: Zeit des Worts teilen
+    const mid = w.start + (w.end - w.start) / (parts.length + 1);
+    t0 = mid; t1 = w.end;
+  }
+  structural(() => {
+    if (t0 < w.end) w.end = t0 - 0.01;
+    const neu = placeWords(parts, t0, t1, w.stanza);
+    neu[neu.length - 1].line_end = w.line_end;
+    w.line_end = false;
+    S.words.splice(i + 1, 0, ...neu);
+    S.sel = i + 1;
+  });
+}
+
+/* Neue Zeile hinter der aktuellen Zeile einfügen – in die Pause bis zur nächsten. */
+function addLine() {
+  const parts = askWords("Neue Zeile hinter der gewählten Zeile:");
+  if (!parts || !parts.length) return;
+  const l = S.lines[S.lineOf[S.sel]], next = S.words[l.b + 1];
+  // liegt die Abspielposition in der Pause dahinter, beginnt die Zeile dort
+  const gap0 = S.words[l.b].end + 0.05, gap1 = next ? next.start - 0.05 : S.duration;
+  const now = Player.now();
+  const t0 = now > gap0 && now < gap1 - 0.3 ? now : gap0;
+  const t1 = Math.min(gap1, t0 + 0.5 * parts.length);
+  structural(() => {
+    const neu = placeWords(parts, t0, Math.max(t1, t0 + MIN * parts.length), S.words[l.b].stanza);
+    neu[neu.length - 1].line_end = true;
+    S.words.splice(l.b + 1, 0, ...neu);
+    S.sel = l.b + 1;
+  });
+}
+
+/* Zeilenumbruch hinter dem gewählten Wort setzen bzw. entfernen (Zeile teilen/zusammenführen). */
+function toggleBreak() {
+  const i = S.sel;
+  if (i === S.words.length - 1) return;
+  structural(() => {
+    const w = S.words[i];
+    if (w.line_end) {                        // mit der nächsten Zeile zusammenführen
+      w.line_end = false;
+      const st = S.words[i + 1].stanza;
+      for (let k = i + 1; k < S.words.length && S.words[k].stanza === st; k++) {
+        S.words[k].stanza = w.stanza;
+        if (S.words[k].line_end) break;
+      }
+    } else w.line_end = true;
+  });
+}
+
+/* Ab der gewählten Zeile eine neue Strophe beginnen bzw. mit der vorigen verbinden. */
+function toggleStanza() {
+  const l = S.lines[S.lineOf[S.sel]];
+  if (l.a === 0) return;
+  structural(() => {
+    const prev = S.words[l.a - 1].stanza, cur = S.words[l.a].stanza;
+    const newSt = cur === prev ? prev + 0.5 : prev;  // neue Nummer zwischen den Strophen
+    for (let k = l.a; k < S.words.length && S.words[k].stanza === cur; k++) S.words[k].stanza = newSt;
+    // fortlaufend nummerieren
+    const ids = new Map();
+    for (const w of S.words) { if (!ids.has(w.stanza)) ids.set(w.stanza, ids.size); w.stanza = ids.get(w.stanza); }
   });
 }
 function updateLyricsClasses() {
@@ -706,6 +840,7 @@ document.addEventListener("keydown", e => {
     case " ": S.tap ? tapNow() : Player.toggle(); break;
     case "Escape": if (S.instMode) setInstMode(false); else if (S.tap) stopTap(); else Player.pause(); break;
     case "Enter": playWord(); break;
+    case "Delete": case "Backspace": e.shiftKey ? deleteLine() : deleteWord(); break;
     case "ArrowLeft":
       if (e.altKey) edit(() => shiftRange(i, i, -step), i);
       else { select(i - 1); if (!Player.playing) Player.seek(S.words[S.sel].start); }
@@ -726,6 +861,9 @@ document.addEventListener("keydown", e => {
         case "t": S.tap ? stopTap() : startTap(); break;
         case "n": nextWarning(); break;
         case "i": setInstMode(!S.instMode); break;
+        case "w": addWord(); break;
+        case "z": addLine(); break;
+        case "u": toggleBreak(); break;
         default: handled = false;
       }
   }
@@ -747,12 +885,13 @@ $("mix").onchange = e => { Player.mode = e.target.value; Player.setMix(e.target.
 $("rate").onchange = e => Player.setRate(+e.target.value);
 $("w-start").onchange = e => { const v = parseFloat(e.target.value); if (!isNaN(v)) edit(() => setStart(S.sel, v), S.sel); };
 $("w-end").onchange = e => { const v = parseFloat(e.target.value); if (!isNaN(v)) edit(() => setEnd(S.sel, v), S.sel); };
-$("w-text").onchange = e => {
-  const t = e.target.value.trim();
-  if (!t || /\s/.test(t)) { e.target.value = S.words[S.sel].text; return; }
-  edit(() => { S.words[S.sel].text = t; }, S.sel);
-  buildLyrics(); buildPreview(); updateLyricsClasses();
-};
+$("w-text").onchange = e => { setWordText(S.sel, e.target.value); e.target.value = S.words[S.sel].text; };
+$("btn-del-word").onclick = deleteWord;
+$("btn-del-line").onclick = deleteLine;
+$("btn-add-word").onclick = addWord;
+$("btn-add-line").onclick = addLine;
+$("btn-break").onclick = toggleBreak;
+$("btn-stanza").onclick = toggleStanza;
 
 // Rendern
 $("btn-render").onclick = async () => {

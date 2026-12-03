@@ -150,6 +150,8 @@ class WordIn(BaseModel):
     text: str
     start: float
     end: float
+    line_end: bool | None = None    # mit Struktur: Wörter dürfen hinzukommen/wegfallen
+    stanza: int | None = None
 
 
 class WordsIn(BaseModel):
@@ -159,19 +161,39 @@ class WordsIn(BaseModel):
 
 @app.put("/api/projects/{name}/words")
 def save_words(name: str, body: WordsIn):
-    """Speichert die Wortzeiten (und korrigierte Schreibweisen). Zeilen- und
-    Strophenstruktur bleiben wie im Projekt."""
+    """Speichert die Wortzeiten und Schreibweisen. Schickt der Editor auch
+    line_end/stanza mit, ersetzt die Liste die bisherigen Wörter (Wörter und
+    Zeilen hinzugefügt oder gelöscht); sonst bleibt die Struktur wie im Projekt."""
     from ..paths import end_of_line
+    from ..project import Word
 
     proj = _project(name)
-    if len(body.words) != len(proj.words):
-        raise HTTPException(400, "Wortanzahl passt nicht zum Projekt")
-    for w, new in zip(proj.words, body.words):
-        text = new.text.strip()
-        if text and " " not in text:
-            w.text = text
-        w.start = max(0.0, new.start)
-        w.end = max(w.start + 0.01, new.end)
+    if not body.words:
+        raise HTTPException(400, "Mindestens ein Wort muss bleiben")
+    if all(w.line_end is not None for w in body.words):
+        words = []
+        for new in body.words:
+            text = re.sub(r"\s+", "", new.text)
+            if not text:
+                raise HTTPException(400, "Leeres Wort")
+            start = max(0.0, new.start)
+            words.append(Word(text, start, max(start + 0.01, new.end), bool(new.line_end),
+                              int(new.stanza or 0)))
+        words[-1].line_end = True
+        # Strophen fortlaufend nummerieren (0, 1, 2 …)
+        ids: dict[int, int] = {}
+        for w in words:
+            w.stanza = ids.setdefault(w.stanza, len(ids))
+        proj.words = words
+    else:
+        if len(body.words) != len(proj.words):
+            raise HTTPException(400, "Wortanzahl passt nicht zum Projekt")
+        for w, new in zip(proj.words, body.words):
+            text = new.text.strip()
+            if text and " " not in text:
+                w.text = text
+            w.start = max(0.0, new.start)
+            w.end = max(w.start + 0.01, new.end)
     proj.lyrics = proj.lyrics_from_words()
     if body.instrumental_ranges is not None:
         proj.instrumental_ranges = clean_ranges(body.instrumental_ranges)

@@ -65,6 +65,13 @@
       <label>Ende <input id="w-end" type="number" step="0.01"></label>
       <button id="btn-play-word" title="Ab diesem Wort abspielen (Enter)">▶ ab Wort</button>
       <button id="btn-play-line" title="Zeile abspielen (L)">▶ Zeile</button>
+      <span class="sep"></span>
+      <button id="btn-add-word" title="Neues Wort hinter dem gewählten einfügen (W)">＋ Wort</button>
+      <button id="btn-add-line" title="Neue Zeile hinter der gewählten Zeile einfügen – in die Pause bzw. ab der Abspielposition (Z)">＋ Zeile</button>
+      <button id="btn-break" title="Zeilenumbruch hinter dem gewählten Wort setzen/entfernen – Zeile teilen bzw. mit der nächsten zusammenführen (U)">↵ Umbruch</button>
+      <button id="btn-stanza" title="Ab dieser Zeile neue Strophe beginnen bzw. mit der vorigen Strophe verbinden">¶ Strophe</button>
+      <button id="btn-del-word" title="Gewähltes Wort löschen (Entf)">✕ Wort</button>
+      <button id="btn-del-line" title="Ganze Zeile löschen (Umschalt+Entf)">✕ Zeile</button>
       <span id="w-warn" class="warn-text"></span>
     </section>
 
@@ -96,7 +103,9 @@
         <div>Zeitleiste: Wort ziehen = verschieben, Rand ziehen = Anfang/Ende,
           mit <kbd>Umschalt</kbd> ganze Zeile verschieben; Klick in die Wellenform = dorthin springen;
           Mausrad/Trackpad = scrollen, mit <kbd>Strg/⌘</kbd> = zoomen</div>
-        <div>Doppelklick auf ein Wort im Text = Schreibweise ändern</div>
+        <div>Doppelklick auf ein Wort im Text = ändern (mit Leerzeichen in mehrere Wörter teilen, leer = löschen)</div>
+        <div><kbd>W</kbd> Wort einfügen, <kbd>Z</kbd> Zeile einfügen, <kbd>U</kbd> Zeilenumbruch setzen/entfernen,
+          <kbd>Entf</kbd> Wort löschen, <kbd>Umschalt</kbd>+<kbd>Entf</kbd> Zeile löschen</div>
       </div>
     </details>
   </main>
