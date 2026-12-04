@@ -74,6 +74,10 @@ uv run karaoke.py ui
 2. Download, Gesangstrennung und Ausrichtung laufen im Hintergrund mit Fortschrittsanzeige (die Seite darf geschlossen werden). Danach öffnet sich der Editor.
 3. Wortzeiten prüfen und nachbessern (siehe [Editor](#editor-wortzeiten-prüfen-und-nachbessern)) → **Video rendern** → Download.
 
+**Exportieren:** Auf der Startseite einen oder mehrere Songs anhaken → **Exportieren …** → Lautstärke des Gesangs wählen (0 % = reines Karaoke, z.B. 30 % = Gesang leise zur Orientierung, 100 % = wie das Original) → der Download startet, sobald alles fertig ist; mehrere Songs kommen als ZIP. Fehlende oder veraltete Videos werden dabei automatisch gerendert, danach wird nur noch der Ton neu gemischt (geht schnell). Bereiche „rein instrumental“ enthalten die Gesangsspur immer. Die Exportdateien liegen in `work/_exports/` und werden nach einem Tag beim nächsten Export aufgeräumt.
+
+**Löschen** (rechts in der Song-Zeile) verschiebt den Song-Ordner in den Papierkorb (macOS) bzw. nach `work/_papierkorb/` (Windows/Linux, dort von Hand leeren). Solange für den Song noch ein Job läuft, geht das nicht.
+
 **Beenden** (oben rechts auf der Startseite) beendet das Programm.
 
 **Als App auf dem Mac:** einmalig

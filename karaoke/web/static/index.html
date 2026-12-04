@@ -24,16 +24,72 @@
     </div>
     <div id="jobs-box" class="card jobs" hidden><ul class="songs" id="jobs"></ul></div>
     <p class="muted">Songs in <code>work/</code> – zum Prüfen und Nachbessern der Wortzeiten öffnen.</p>
-    <div class="card"><ul class="songs" id="songs"><li class="muted">Lade …</li></ul></div>
+    <div class="card">
+      <div class="toolbar" id="toolbar" hidden>
+        <label title="Alle auswählen"><input type="checkbox" id="sel-all"> Alle</label>
+        <span class="muted" id="sel-info"></span>
+        <span class="spacer"></span>
+        <button id="btn-export" disabled title="Ausgewählte Songs als fertige Karaoke-Videos herunterladen">Exportieren …</button>
+      </div>
+      <ul class="songs" id="songs"><li class="muted">Lade …</li></ul>
+    </div>
   </div>
+
+  <dialog id="export-dlg">
+    <form method="dialog">
+      <h3 id="export-title">Exportieren</h3>
+      <ul id="export-list"></ul>
+      <label>Lautstärke des Gesangs
+        <span class="vol-row">
+          <input type="range" id="vol" min="0" max="100" step="5" value="0">
+          <output id="vol-out">0 %</output>
+        </span>
+      </label>
+      <p class="muted small" id="vol-hint"></p>
+      <p class="muted small">Veraltete oder fehlende Videos werden vorher automatisch gerendert.
+        Bereiche „rein instrumental“ enthalten die Gesangsspur immer.</p>
+      <div class="dlg-buttons">
+        <span class="spacer"></span>
+        <button value="cancel">Abbrechen</button>
+        <button class="primary" id="export-go" value="ok">Exportieren</button>
+      </div>
+    </form>
+  </dialog>
   <script>
+    const $ = id => document.getElementById(id);
     const fmtDate = t => new Date(t * 1000).toLocaleString("de-DE", {dateStyle: "short", timeStyle: "short"});
-    fetch("/api/projects").then(r => r.json()).then(list => {
-      const ul = document.getElementById("songs");
-      if (!list.length) { ul.innerHTML = '<li class="muted">Noch keine Songs in work/.</li>'; return; }
+    const json = async r => {
+      if (!r.ok) { let d = ""; try { d = (await r.json()).detail; } catch {} throw new Error(d || r.status + " " + r.statusText); }
+      return r.json();
+    };
+    let projects = [];
+    const selected = new Set();
+
+    function updateSelection() {
+      const n = selected.size;
+      $("sel-info").textContent = n ? (n === 1 ? "1 Song ausgewählt" : n + " Songs ausgewählt") : "";
+      $("btn-export").disabled = !n;
+      $("btn-export").textContent = n > 1 ? `${n} exportieren …` : "Exportieren …";
+      $("sel-all").checked = n > 0 && n === projects.length;
+      $("sel-all").indeterminate = n > 0 && n < projects.length;
+      for (const li of $("songs").children) li.classList.toggle("sel", selected.has(li.dataset.name));
+    }
+
+    async function loadProjects() {
+      const ul = $("songs");
+      try { projects = await fetch("/api/projects").then(json); }
+      catch (e) { ul.innerHTML = ""; const li = document.createElement("li"); li.textContent = "Fehler: " + e.message; ul.append(li); return; }
+      for (const n of [...selected]) if (!projects.some(p => p.name === n)) selected.delete(n);
+      $("toolbar").hidden = !projects.length;
+      if (!projects.length) { ul.innerHTML = '<li class="muted">Noch keine Songs in work/.</li>'; updateSelection(); return; }
       ul.innerHTML = "";
-      for (const p of list) {
+      for (const p of projects) {
         const li = document.createElement("li");
+        li.dataset.name = p.name;
+        const cb = document.createElement("input");
+        cb.type = "checkbox"; cb.checked = selected.has(p.name); cb.title = "Für den Export auswählen";
+        cb.onchange = () => { cb.checked ? selected.add(p.name) : selected.delete(p.name); updateSelection(); };
+        li.append(cb);
         const a = document.createElement("a");
         a.className = "name"; a.href = "/edit/" + encodeURIComponent(p.name);
         const t = document.createElement("span"); t.textContent = p.title;
@@ -59,30 +115,127 @@
           dl.href = "/api/projects/" + encodeURIComponent(p.name) + "/video"; dl.textContent = "Download";
           li.append(dl);
         }
+        const del = document.createElement("button");
+        del.className = "del"; del.textContent = "Löschen"; del.title = "Song löschen (in den Papierkorb)";
+        del.onclick = () => deleteProject(p);
+        li.append(del);
         ul.append(li);
       }
-    }).catch(e => { document.getElementById("songs").innerHTML = '<li>Fehler: ' + e + '</li>'; });
+      updateSelection();
+    }
 
-    // Laufende Vorbereitungen/Renderjobs
-    async function showJobs() {
-      const jobs = await fetch("/api/jobs").then(r => r.json()).catch(() => []);
-      const ul = document.getElementById("jobs");
-      document.getElementById("jobs-box").hidden = !jobs.length;
-      ul.innerHTML = "";
-      for (const j of jobs) {
+    async function deleteProject(p) {
+      const name = p.artist ? `${p.title} – ${p.artist}` : p.title;
+      if (!confirm(`„${name}“ löschen?\n\nDer Ordner work/${p.name} (Wortzeiten, Tonspuren, Video) ` +
+                   "wird in den Papierkorb verschoben.")) return;
+      try {
+        await fetch("/api/projects/" + encodeURIComponent(p.name), { method: "DELETE" }).then(json);
+        selected.delete(p.name);
+      } catch (e) { alert("Löschen fehlgeschlagen: " + e.message); }
+      loadProjects();
+    }
+
+    $("sel-all").onchange = () => {
+      if ($("sel-all").checked) projects.forEach(p => selected.add(p.name)); else selected.clear();
+      for (const cb of $("songs").querySelectorAll("input[type=checkbox]")) cb.checked = $("sel-all").checked;
+      updateSelection();
+    };
+
+    // Export-Dialog
+    const volHint = v => v === 0 ? "Reines Karaoke – nur Musik."
+      : v === 100 ? "Gesang in voller Lautstärke (wie das Original)."
+      : `Gesang leise im Hintergrund (${v} %) – zum Mitsingen mit Orientierung.`;
+    function showVol() {
+      const v = +$("vol").value;
+      $("vol-out").textContent = v + " %"; $("vol-hint").textContent = volHint(v);
+      localStorage.setItem("export-vocals", v);
+    }
+    $("vol").oninput = showVol;
+    $("btn-export").onclick = () => {
+      const list = projects.filter(p => selected.has(p.name));
+      $("export-title").textContent = list.length === 1 ? "Video exportieren" : `${list.length} Videos exportieren (ZIP)`;
+      const ul = $("export-list"); ul.innerHTML = "";
+      for (const p of list) {
         const li = document.createElement("li");
-        const a = document.createElement("a");
+        li.textContent = (p.artist ? `${p.title} – ${p.artist}` : p.title) +
+          (!p.has_video ? " (wird gerendert)" : p.video_outdated ? " (wird neu gerendert)" : "");
+        ul.append(li);
+      }
+      $("vol").value = localStorage.getItem("export-vocals") ?? 0; showVol();
+      $("export-dlg").showModal();
+    };
+    $("export-dlg").onclose = async () => {
+      if ($("export-dlg").returnValue !== "ok") return;
+      try {
+        const job = await fetch("/api/export", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ projects: [...selected], vocals: +$("vol").value }),
+        }).then(json);
+        watchExport(job.id);
+      } catch (e) { alert("Export nicht möglich: " + e.message); }
+    };
+
+    // Exporte im Blick behalten: fertig → Download starten
+    const exports = JSON.parse(sessionStorage.getItem("exports") || "[]");
+    const saveExports = () => sessionStorage.setItem("exports", JSON.stringify(exports));
+    const dropExport = id => { const i = exports.findIndex(e => e.id === id); if (i >= 0) exports.splice(i, 1); saveExports(); };
+    function watchExport(id) { exports.push({ id, seen: false }); saveExports(); showJobs(); }
+
+    // Laufende Vorbereitungen/Render-/Exportjobs
+    let jobTimer = null;
+    async function showJobs() {
+      clearTimeout(jobTimer);
+      const jobs = await fetch("/api/jobs").then(r => r.json()).catch(() => []);
+      const done = [];
+      for (const e of [...exports]) {
+        if (jobs.some(j => j.id === e.id)) continue;
+        const j = await fetch("/api/jobs/" + e.id).then(r => r.ok ? r.json() : null).catch(() => null);
+        if (!j) { dropExport(e.id); continue; }
+        if (!e.seen) {
+          e.seen = true;
+          if (j.status === "done") location.href = "/api/exports/" + e.id;   // Download starten
+        }
+        done.push(j);
+      }
+      saveExports();
+      const ul = $("jobs");
+      $("jobs-box").hidden = !jobs.length && !done.length;
+      ul.innerHTML = "";
+      for (const j of [...jobs, ...done]) {
+        const li = document.createElement("li");
+        const a = document.createElement(j.kind === "export" ? "span" : "a");
         a.className = "name";
-        a.href = j.kind === "prepare" ? "/new?job=" + j.id : "/edit/" + encodeURIComponent(j.project);
-        a.textContent = j.project;
+        if (j.kind !== "export")
+          a.href = j.kind === "prepare" ? "/new?job=" + j.id : "/edit/" + encodeURIComponent(j.project);
+        a.textContent = (j.kind === "export" ? "Export: " : "") + j.project;
         const msg = document.createElement("span");
         msg.className = "muted";
-        msg.textContent = (j.kind === "prepare" ? "Vorbereitung: " : "") +
-          (j.status === "waiting" ? "wartet …" : j.message) + " " + Math.round(j.progress * 100) + " %";
-        li.append(a, msg); ul.append(li);
+        li.append(a, msg);
+        if (j.status === "done") {
+          msg.textContent = "fertig";
+          const dl = document.createElement("a");
+          dl.href = "/api/exports/" + j.id; dl.textContent = "Download";
+          li.append(dl);
+        } else if (j.status === "error") {
+          msg.textContent = "Fehler: " + j.error;
+        } else {
+          msg.textContent = (j.kind === "prepare" ? "Vorbereitung: " : "") +
+            (j.status === "waiting" ? "wartet …" : j.message) + " " + Math.round(j.progress * 100) + " %";
+        }
+        if (j.status === "done" || j.status === "error") {
+          const x = document.createElement("button");
+          x.className = "del"; x.textContent = "✕"; x.title = "Ausblenden";
+          x.onclick = () => { dropExport(j.id); showJobs(); };
+          li.append(x);
+        }
+        ul.append(li);
       }
-      if (jobs.length) setTimeout(showJobs, 2000);
+      const wasRunning = showJobs.running;
+      showJobs.running = jobs.length > 0;
+      if (wasRunning && !showJobs.running) loadProjects();   // z.B. Video nach Export neu gerendert
+      if (jobs.length) jobTimer = setTimeout(showJobs, 1500);
     }
+    loadProjects();
     showJobs();
 
     document.getElementById("btn-quit").onclick = async () => {

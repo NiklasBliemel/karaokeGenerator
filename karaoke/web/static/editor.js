@@ -6,7 +6,10 @@
 const NAME = decodeURIComponent(location.pathname.split("/").pop());
 const api = p => `/api/projects/${encodeURIComponent(NAME)}${p}`;
 const $ = id => document.getElementById(id);
-const json = r => { if (!r.ok) throw new Error(`${r.status} ${r.statusText}`); return r.json(); };
+const json = async r => {
+  if (!r.ok) { let d = ""; try { d = (await r.json()).detail; } catch {} throw new Error(d || `${r.status} ${r.statusText}`); }
+  return r.json();
+};
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 

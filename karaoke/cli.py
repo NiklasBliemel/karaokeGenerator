@@ -156,6 +156,39 @@ def render(proj: Project, *, media: Path | None = None, tmp: Path, offset=0.0,
     return proj.video_path
 
 
+def video_outdated(proj: Project) -> bool:
+    """Kein Video oder Wortzeiten/Hintergrund nach dem letzten Rendern geändert."""
+    video, pf = proj.video_path, proj.folder / PROJECT_FILE
+    return not video.exists() or (pf.exists() and pf.stat().st_mtime > video.stat().st_mtime)
+
+
+def export_video(proj: Project, vocals_pct: float, out: Path, *, tmp: Path) -> Path:
+    """Fertiges Karaoke-Video mit Gesang in vocals_pct % Lautstärke → out.
+    Das Bild kommt unverändert aus karaoke_video.mp4 (vorher rendern), nur der
+    Ton wird neu gemischt: Instrumental + Gesangsspur · vocals_pct/100
+    (in Bereichen „rein instrumental“ immer voll)."""
+    import subprocess
+
+    from .media import mix_vocal_ranges
+
+    video = proj.video_path
+    if not video.exists():
+        raise SystemExit(f"{proj.name}: noch kein Video gerendert")
+    if not (proj.instrumental.exists() and proj.vocals.exists()):
+        print(f"  {proj.name}: keine getrennten Spuren – Video unverändert übernommen")
+        shutil.copyfile(video, out)
+        return out
+    mix = mix_vocal_ranges(proj.instrumental, proj.vocals, proj.instrumental_ranges,
+                           tmp / "export_mix.wav", gain=max(0.0, vocals_pct) / 100)
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-i", str(video), "-i", str(mix),
+           "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+           "-map_metadata", "0", "-movflags", "+faststart", str(out)]
+    if subprocess.run(cmd).returncode != 0:
+        raise RuntimeError(f"{proj.name}: ffmpeg konnte den Ton nicht neu mischen")
+    mix.unlink(missing_ok=True)
+    return out
+
+
 # --------------------------------------------------------------------------- #
 def _add_prepare_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("source", help="YouTube-Link oder Video-/Audiodatei "

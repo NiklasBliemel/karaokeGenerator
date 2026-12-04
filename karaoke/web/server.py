@@ -361,9 +361,11 @@ def font():
 def start_render(name: str):
     proj = _project(name)
     with _lock:
-        for job in _jobs.values():
-            if job["project"] == name and job["status"] == "running":
+        if job := _busy(name):
+            if job["kind"] == "render":
                 return job
+            raise HTTPException(409, f"„{name}“ wird gerade benutzt ({job['message']}) – "
+                                     "bitte warten, bis der Job fertig ist")
         job = {"id": uuid.uuid4().hex[:8], "kind": "render", "project": name, "status": "running",
                "progress": 0.0, "message": "Starte …", "error": None}
         _jobs[job["id"]] = job
@@ -399,6 +401,148 @@ def _render_job(job: dict, proj: Project) -> None:
     except BaseException as exc:        # auch SystemExit aus render()
         job.update(status="error", error=str(exc) or exc.__class__.__name__,
                    message="Fehler beim Rendern")
+
+
+def _busy(name: str) -> dict | None:
+    """Laufender Job (Vorbereitung, Rendern, Export), der diesen Song benutzt."""
+    for job in _jobs.values():
+        if job["status"] in ("waiting", "running") and name in job.get("projects", [job["project"]]):
+            return job
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# Song löschen (in den Papierkorb)
+# --------------------------------------------------------------------------- #
+def _trash_dir() -> tuple[Path, str]:
+    mac_trash = Path.home() / ".Trash"
+    if sys.platform == "darwin" and mac_trash.is_dir():
+        return mac_trash, "Papierkorb"
+    return WORK_DIR / "_papierkorb", "work/_papierkorb"
+
+
+@app.delete("/api/projects/{name}")
+def delete_project(name: str):
+    folder = _folder(name)
+    with _lock:
+        if job := _busy(name):
+            raise HTTPException(409, f"„{name}“ wird gerade benutzt ({job['message']}) – "
+                                     "bitte warten, bis der Job fertig ist")
+        trash, label = _trash_dir()
+        trash.mkdir(exist_ok=True)
+        target = trash / name
+        if target.exists():
+            target = trash / f"{name} {time.strftime('%Y-%m-%d %H.%M.%S')}"
+        try:
+            shutil.move(str(folder), str(target))
+        except OSError as exc:
+            raise HTTPException(500, f"Löschen fehlgeschlagen: {exc}")
+    return {"ok": True, "trash": label}
+
+
+# --------------------------------------------------------------------------- #
+# Export: fertige Videos mit wählbarer Gesangslautstärke (mehrere → ZIP)
+# --------------------------------------------------------------------------- #
+EXPORTS = WORK_DIR / "_exports"
+
+
+class ExportIn(BaseModel):
+    projects: list[str]
+    vocals: float = 0          # Gesangslautstärke in Prozent (0 = reines Karaoke)
+
+
+def _file_name(text: str) -> str:
+    return re.sub(r'[\\/:*?"<>|]+', "", text).strip()
+
+
+@app.post("/api/export")
+def start_export(body: ExportIn):
+    names = list(dict.fromkeys(body.projects))
+    if not names:
+        raise HTTPException(400, "Keine Songs ausgewählt")
+    projs = [_project(n) for n in names]
+    for p in projs:
+        if not p.words:
+            raise HTTPException(400, f"„{p.display_name}“ hat noch keine Wortzeiten")
+    vocals = min(100.0, max(0.0, body.vocals))
+    with _lock:
+        for n in names:
+            if job := _busy(n):
+                raise HTTPException(409, f"„{n}“ wird gerade benutzt ({job['message']}) – "
+                                         "bitte warten, bis der Job fertig ist")
+        label = projs[0].display_name if len(projs) == 1 else f"{len(projs)} Songs"
+        job = {"id": uuid.uuid4().hex[:8], "kind": "export", "project": label,
+               "projects": names, "status": "running", "progress": 0.0,
+               "message": "Starte Export …", "error": None, "file": None}
+        _jobs[job["id"]] = job
+    _cleanup_exports()
+    threading.Thread(target=_export_job, args=(job, projs, vocals), daemon=True).start()
+    return job
+
+
+def _cleanup_exports(max_age: float = 24 * 3600) -> None:
+    if not EXPORTS.is_dir():
+        return
+    for d in EXPORTS.iterdir():
+        if time.time() - d.stat().st_mtime > max_age:
+            shutil.rmtree(d, ignore_errors=True) if d.is_dir() else d.unlink(missing_ok=True)
+
+
+def _export_job(job: dict, projs: list[Project], vocals: float) -> None:
+    import zipfile
+
+    from ..cli import export_video, render, temp_dir, video_outdated
+
+    out_dir = EXPORTS / job["id"]
+    out_dir.mkdir(parents=True, exist_ok=True)
+    pct = f"{vocals:g}"
+    suffix = " (Karaoke)" if vocals == 0 else f" (Gesang {pct} %)"
+    n = len(projs)
+    try:
+        files, used = [], set()
+        for i, proj in enumerate(projs):
+            head = f"{proj.display_name} ({i + 1}/{n})" if n > 1 else proj.display_name
+
+            def progress(f: float, i=i, head=head) -> None:
+                job["progress"] = round((i + 0.9 * f) / n, 3)
+                job["message"] = f"{head}: rendere Video … {f:.0%}"
+
+            with temp_dir(proj.folder) as tmp:
+                if video_outdated(proj):
+                    job["message"] = f"{head}: lade Quelle …"
+                    render(proj, tmp=tmp, progress=progress)
+                job["progress"] = round((i + 0.9) / n, 3)
+                job["message"] = f"{head}: mische Ton …"
+                base = _file_name(proj.display_name) or proj.name
+                fname, k = f"{base}{suffix}.mp4", 2
+                while fname.lower() in used:
+                    fname, k = f"{base}{suffix} {k}.mp4", k + 1
+                used.add(fname.lower())
+                files.append(export_video(proj, vocals, out_dir / fname, tmp=tmp))
+        if n == 1:
+            job["file"] = str(files[0])
+        else:
+            job["message"] = "Packe ZIP …"
+            zpath = out_dir / f"Karaoke-Export ({n} Songs{'' if vocals == 0 else f', Gesang {pct} %'}).zip"
+            with zipfile.ZipFile(zpath, "w", zipfile.ZIP_STORED) as z:   # MP4 ist schon komprimiert
+                for f in files:
+                    z.write(f, f.name)
+                    f.unlink()
+            job["file"] = str(zpath)
+        job.update(status="done", progress=1.0, message="Fertig")
+    except BaseException as exc:
+        job.update(status="error", error=str(exc) or exc.__class__.__name__,
+                   message="Fehler beim Export")
+
+
+@app.get("/api/exports/{job_id}")
+def get_export(job_id: str):
+    job = _jobs.get(job_id)
+    if not job or job.get("kind") != "export" or not job.get("file") or not Path(job["file"]).exists():
+        raise HTTPException(404, "Export nicht (mehr) vorhanden")
+    path = Path(job["file"])
+    media = "application/zip" if path.suffix == ".zip" else "video/mp4"
+    return FileResponse(path, media_type=media, filename=path.name)
 
 
 # --------------------------------------------------------------------------- #

@@ -198,9 +198,10 @@ _NOISE_RE = re.compile(
 
 
 def mix_vocal_ranges(instrumental: Path, vocals: Path, ranges, out: Path,
-                     fade: float = 0.05) -> Path:
-    """Instrumental + Gesangsspur nur in den Bereichen „rein instrumental“
-    (mit kurzen Blenden) → out. So bleibt z.B. Summen im Karaoke-Ton hörbar."""
+                     fade: float = 0.05, gain: float = 0.0) -> Path:
+    """Instrumental + Gesangsspur in den Bereichen „rein instrumental“ voll
+    (mit kurzen Blenden), sonst mit Lautstärke gain (0 = stumm, 1 = voll) → out.
+    So bleibt z.B. Summen im Karaoke-Ton hörbar."""
     import numpy as np
     import soundfile as sf
 
@@ -211,7 +212,7 @@ def mix_vocal_ranges(instrumental: Path, vocals: Path, ranges, out: Path,
     if voc.shape[1] != inst.shape[1]:
         voc = np.repeat(voc.mean(1, keepdims=True), inst.shape[1], axis=1)
     n = min(len(inst), len(voc))
-    env = np.zeros(n, dtype=np.float32)
+    env = np.full(n, gain, dtype=np.float32)
     t = np.arange(n, dtype=np.float32) / sr
     for a, b in ranges:
         env = np.maximum(env, np.clip(np.minimum((t - a) / fade + 0.5, (b - t) / fade + 0.5), 0, 1))
