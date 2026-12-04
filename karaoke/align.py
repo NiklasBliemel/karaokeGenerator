@@ -171,6 +171,116 @@ def _respect_breaks(model, audio, sr: int, tokens: list[str], times: list[tuple[
     return redone
 
 
+LATE_MIN = 0.1          # s: ab so viel Verspätung wird ein Zeilenanfang korrigiert
+ONSET_BACK = 1.2        # s: so weit vor dem Zeilenanfang wird nach dem Atemloch gesucht
+DIP_DB = 15.0           # so viel leiser als der laute Gesang gilt als Atemloch …
+DIP_DEEP = 20.0         # … und so tief muss es an seiner tiefsten Stelle sein
+DIP_MERGE = 0.15        # s: kürzere Gesangsfetzen im Atemloch zählen dazu
+LETTER = 0.06           # s je Buchstabe: Mindestdauer des letzten Worts der Vorzeile
+
+
+def _loudness(audio, sr: int):
+    """Lautstärke in dB je FRAME und Bezugswert (lauter Gesang)."""
+    import numpy as np
+
+    hop = int(sr * FRAME)
+    n = len(audio) // hop
+    db = 20 * np.log10(np.sqrt((audio[:n * hop].astype(np.float64).reshape(n, hop) ** 2).mean(1)) + 1e-9)
+    return db, float(np.percentile(db, 95))
+
+
+def _line_onset(db, ref: float, lo: float, start: float) -> tuple[float, float] | None:
+    """Einsatz einer Zeile, die laut Whisper bei start beginnt: Ende des
+    deutlichsten Atemlochs zwischen lo und start. Gibt (Einsatz, Beginn des
+    Atemlochs) zurück, falls der Gesang dort klar früher wieder einsetzt."""
+    import numpy as np
+
+    f_lo, f_hi = max(0, int(lo / FRAME)), min(len(db), int(start / FRAME) + 2)
+    if f_hi - f_lo < 4:
+        return None
+    seg = db[f_lo:f_hi]
+    dip = np.concatenate([[False], seg < ref - DIP_DB, [False]]).astype(int)
+    edges = np.flatnonzero(np.diff(dip))
+    runs: list[list[int]] = []
+    for a, b in zip(edges[::2], edges[1::2]):
+        if runs and a - runs[-1][1] < DIP_MERGE / FRAME:
+            runs[-1][1] = b
+        else:
+            runs.append([a, b])
+    runs = [r for r in runs if r[1] - r[0] >= 2 and seg[r[0]:r[1]].min() < ref - DIP_DEEP
+            and r[1] < len(seg)]                # Atemloch muss vor dem Einsatz enden
+    if not runs:
+        return None
+    # das „tiefste“ Loch (Tiefe × Länge) – kurze Löcher sind meist Konsonanten (k, t, p)
+    a, b = max(runs, key=lambda r: (np.clip(ref - DIP_DB - seg[r[0]:r[1]], 0, None).sum(), r[0]))
+    onset = (f_lo + b) * FRAME
+    if onset > start - LATE_MIN:
+        return None
+    sung = db[f_lo + b:int(start / FRAME)] >= ref - DIP_DB
+    if not sung.size or sung.mean() < 0.7:      # dazwischen muss gesungen werden
+        return None
+    return onset, (f_lo + a) * FRAME
+
+
+def _fix_line_starts(model, audio, sr: int, tokens: list[str], times: list[tuple[float, float]],
+                     line_starts: list[int], language) -> int:
+    """Whisper setzt das erste Wort einer Zeile oft zu spät an – meist erst
+    nach der ersten Silbe – und drängt damit die folgenden Wörter nach hinten.
+    Vor einer Zeile liegt aber fast immer ein Atemloch in der Gesangsspur, nach
+    dem die Zeile einsetzt. Setzt der Gesang deutlich vor dem ersten Wort
+    wieder ein, wird die Zeile ab diesem Einsatz neu ausgerichtet (bis zum
+    Einsatz der nächsten Zeile); das letzte Wort der Vorzeile endet spätestens
+    am Atemloch. Gibt die Zahl korrigierter Zeilen zurück."""
+    n = len(tokens)
+    if not line_starts:
+        return 0
+    db, ref = _loudness(audio, sr)
+    col = lambda t: t[1] - t[0] < COLLAPSED
+    bounds = line_starts + [n]
+    onsets: list[tuple[float, float] | None] = []
+    for k, i0 in enumerate(line_starts):
+        start = times[i0][0]
+        # das letzte Wort der Vorzeile braucht seine Zeit – Löcher darin
+        # sind Konsonanten (z.B. „schre-ck-en“), kein Atemholen
+        lo = times[i0 - 1][0] + max(0.3, LETTER * len(tokens[i0 - 1])) if i0 > 0 else 0.0
+        found = None
+        if not col(times[i0]):
+            found = _line_onset(db, ref, max(lo, start - ONSET_BACK), start)
+        onsets.append(found)
+    end = len(audio) / sr
+    fixed = 0
+    for k, found in enumerate(onsets):
+        if not found:
+            continue
+        onset, dip0 = found
+        i0, i1 = bounds[k], bounds[k + 1]
+        old = times[i0:i1]
+        t0 = max(0.0, onset - 0.1)
+        t1 = (onsets[k + 1][0] if k + 1 < len(onsets) and onsets[k + 1]
+              else times[i1][0] if i1 < n else min(end, old[-1][1] + 0.5))
+        new = None
+        if t1 - t0 >= 0.3 * (i1 - i0):
+            res = model.align(audio[int(t0 * sr):int(t1 * sr)], " ".join(tokens[i0:i1]),
+                              language=language)
+            new = [(s + t0, e + t0) for s, e in _word_times(res, tokens[i0:i1])]
+            # nur übernehmen, wenn es den Anfang verbessert, nichts zusammenfällt
+            # und die Zeile nicht deutlich früher endet (Whisper quetscht lang
+            # gehaltene Zeilen sonst gern an den Anfang des Abschnitts)
+            if (sum(map(col, new)) > sum(map(col, old)) or new[0][0] > old[0][0] - LATE_MIN / 2
+                    or new[0][0] < onset - 0.15 or new[-1][1] < old[-1][1] - 0.4):
+                new = None
+        if new is None:                         # sonst nur das erste Wort vorziehen
+            new = [(onset, old[0][1])] + old[1:]
+        elif new[0][0] > onset + 0.05:
+            new[0] = (onset, new[0][1])
+        times[i0:i1] = new
+        if i0 > 0 and times[i0 - 1][1] > dip0:
+            s, _ = times[i0 - 1]
+            times[i0 - 1] = (s, max(s + 0.1, min(dip0, onset)))
+        fixed += 1
+    return fixed
+
+
 def detect_language(model, audio, sr: int) -> str:
     """Sprache mit Whisper erkennen – an den 30 s mit dem meisten Gesang."""
     import numpy as np
@@ -218,6 +328,13 @@ def align(vocals: Path, lines: list[list[str]], stanzas: list[int], model_name: 
     fixed = _realign_collapsed(model, audio, sr, tokens, times, language)
     if fixed:
         print(f"  {fixed} zusammengefallene Wörter neu ausgerichtet")
+    starts = [0]
+    for line in lines[:-1]:
+        starts.append(starts[-1] + len(line))
+    late = _fix_line_starts(model, audio, sr, tokens, times,
+                            [s for s, l in zip(starts, lines) if l], language)
+    if late:
+        print(f"  {late} zu spät beginnende Zeilen am Atemloch davor neu angesetzt")
 
     words: list[Word] = []
     it = iter(times)
@@ -269,7 +386,28 @@ def fit_to_vocals(words: list[Word], vocals: Path) -> tuple[int, int, int]:
                 + _claim_free_vocals(words, quiet))
     trimmed |= {id(w) for w in _trim_ends(words, quiet)}
     _extend_held(words, quiet)
+    _snap_line_starts(words, *_loudness(audio, sr))
     return rejoined, moved, len(trimmed)
+
+
+def _snap_line_starts(words: list[Word], db, ref: float) -> int:
+    """Letzte Kontrolle der Zeilenanfänge (siehe _fix_line_starts): beginnt der
+    Gesang nach dem Atemloch klar vor dem ersten Wort, beginnt es dort; das
+    letzte Wort der Vorzeile endet spätestens am Atemloch."""
+    fixed = 0
+    for i, w in enumerate(words):
+        if i and not words[i - 1].line_end:
+            continue
+        p = words[i - 1] if i else None
+        lo = p.start + max(0.3, LETTER * len(p.text)) if p else 0.0
+        found = _line_onset(db, ref, max(lo, w.start - ONSET_BACK), w.start)
+        if not found:
+            continue
+        w.start = found[0]
+        if p and p.end > found[1]:
+            p.end = max(p.start + MIN_WORD, min(found[1], w.start))
+        fixed += 1
+    return fixed
 
 
 def _extend_held(words: list[Word], quiet) -> None:
