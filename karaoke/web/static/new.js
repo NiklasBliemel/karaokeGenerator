@@ -132,6 +132,7 @@ $("form").onsubmit = async e => {
     name: $("name").value, title: $("title").value, artist: $("artist").value,
     lyrics: $("lyrics").value,
     language: $("language").value.trim() || null, model: $("model").value,
+    mark_first: $("mark-first").checked,
   };
   const file = $("file").files[0];
   const fail = msg => { err.textContent = msg; err.hidden = false; };
@@ -203,12 +204,24 @@ function showError(msg) {
   $("pg-msg").textContent = "";
 }
 
+// Ablauf „erst markieren, dann ausrichten“ – Auswahl merken
+const splitNote = () => {
+  $("start-note").textContent = $("mark-first").checked
+    ? "Download und Gesangstrennung – dauert je nach Rechner einige Minuten. Danach öffnet sich der Editor zum Markieren, dann folgt die Ausrichtung."
+    : "Download, Gesangstrennung und Ausrichtung – dauert je nach Rechner einige Minuten. Danach öffnet sich der Editor.";
+};
+$("mark-first").checked = localStorage.getItem("mark-first") !== "0";
+$("mark-first").onchange = () => { localStorage.setItem("mark-first", $("mark-first").checked ? "1" : "0"); splitNote(); };
+splitNote();
+
 async function follow(job) {
+  const split = !!job.steps && !("3" in job.steps);
+  $("step3").textContent = split ? "Instrumental-Bereiche markieren (im Editor), dann ausrichten" : "Wörter ausrichten";
   $("pg-title").textContent = "Vorbereitung: " + job.project;
   document.title = job.project + " – Vorbereitung";
   while (true) {
     const step = job.status === "waiting" ? 1 : Math.max(job.step, 1);
-    markSteps(step, job.status === "done");
+    markSteps(job.status === "done" && split ? 3 : step, job.status === "done" && !split);
     const msg = job.status === "waiting" ? "Wartet, bis eine andere Vorbereitung fertig ist …" : job.message;
     setProgress(job.progress, msg);
     $("pg-detail").textContent = job.detail || "";
@@ -224,7 +237,8 @@ async function follow(job) {
 }
 
 function done(job) {
-  setProgress(1, `Fertig – ${job.words} Wörter ausgerichtet. Öffne den Editor …`);
+  setProgress(1, job.pending ? "Gesang getrennt. Öffne den Editor zum Markieren der Instrumental-Bereiche …"
+                            : `Fertig – ${job.words} Wörter ausgerichtet. Öffne den Editor …`);
   $("pg-detail").textContent = ""; $("pg-note").hidden = true;
   const a = $("pg-open");
   a.href = "/edit/" + encodeURIComponent(job.project); a.hidden = false;

@@ -43,13 +43,15 @@ def _remembered_source(folder: Path) -> str | None:
 
 def prepare(source: str | None, lyrics_text: str, folder: Path, *, tmp: Path,
             language=None, model="auto", device="auto", separator="auto",
-            no_separate=False, meta: dict | None = None):
+            no_separate=False, meta: dict | None = None, align_now: bool = True):
     """Erzeugt/aktualisiert <folder>/project.json, metadata.json und die SRT.
     meta: Nutzerangaben wie title/artist (fehlende werden aus YouTube-Angaben bzw.
     Datei-Tags vorgeschlagen). Gibt (Projekt, Quelldatei) zurück; eine
-    heruntergeladene Quelle liegt in tmp."""
+    heruntergeladene Quelle liegt in tmp.
+    align_now=False: nur Quelle + Trennung – die Ausrichtung folgt später mit
+    align_project() (vorher können im Editor Bereiche „rein instrumental“
+    markiert werden, die sie dann ignoriert)."""
     import json
-    from .align import align, fit_to_vocals
     from .lyrics import parse_lyrics_ex
     from .media import (device_name, extract_audio, fetch_media, resolve_device,
                         separate_vocals, source_info, suggest_meta)
@@ -58,6 +60,8 @@ def prepare(source: str | None, lyrics_text: str, folder: Path, *, tmp: Path,
     lines, stanzas, breaks = parse_lyrics_ex(lyrics_text)
     if breaks:
         print(f"  Hinweis aus den Lyrics: {len(breaks)} instrumentale Pause(n)")
+    if no_separate:
+        align_now = True                    # ohne Gesangsspur gibt es nichts zu markieren
     print(f"Ordner: {folder}")
     if source is None:
         source = _remembered_source(folder)
@@ -76,6 +80,8 @@ def prepare(source: str | None, lyrics_text: str, folder: Path, *, tmp: Path,
         stored = Path(source).name
     proj = Project(folder=folder, source=stored, lyrics=lyrics_text, language=language,
                    meta=read_meta(folder))   # mit --reuse: bisherige Angaben behalten
+    if (folder / PROJECT_FILE).exists():    # … und markierte Instrumental-Bereiche
+        proj.instrumental_ranges = Project.load(folder).instrumental_ranges
 
     print("[1/3] Quelle")
     media = fetch_media(source, tmp)
@@ -102,21 +108,59 @@ def prepare(source: str | None, lyrics_text: str, folder: Path, *, tmp: Path,
         vocals = proj.vocals
         proj.meta["separator"] = (separator if separator != "auto"
                                   else "roformer" if device == "cuda" else "demucs")
+    if not align_now:
+        proj.words = []
+        proj.meta["alignment"] = {"model": model, "language": language, "pending": True,
+                                  "separator": proj.meta.get("separator")
+                                  or (proj.meta.get("alignment") or {}).get("separator")}
+        proj.save()
+        print(f"Projekt gespeichert: {folder / PROJECT_FILE} – Ausrichtung folgt nach dem "
+              "Markieren der Instrumental-Bereiche")
+        return proj, media
+    align_project(proj, tmp=tmp, model=model, device=device,
+                  vocals=None if not no_separate else vocals)
+    return proj, media
+
+
+def align_project(proj: Project, *, tmp: Path, model: str | None = None, device="auto",
+                  vocals: Path | None = None) -> Project:
+    """Schritt 3: Lyrics an die Gesangsspur ausrichten → Wortzeiten, SRT.
+    Bereiche „rein instrumental“ werden in der Gesangsspur vorher stumm
+    geschaltet – Whisper sucht dort keine Wörter.
+    vocals: eigene Tonspur (z.B. ohne Trennung der volle Mix), sonst vocals.wav."""
+    from .align import align, fit_to_vocals
+    from .lyrics import parse_lyrics_ex
+    from .media import mute_ranges, resolve_device
+
+    if not proj.lyrics.strip():
+        raise SystemExit("Projekt enthält keine Lyrics")
+    lines, stanzas, breaks = parse_lyrics_ex(proj.lyrics)
+    pending = proj.meta.get("alignment") or {}
+    model = model if model and model != "auto" else pending.get("model") or "medium"
+    language = proj.language or pending.get("language")
+    separated = vocals is None
+    vocals = vocals or proj.vocals
+    if not vocals.exists():
+        raise SystemExit(f"Gesangsspur fehlt: {vocals}")
     print("[3/3] Ausrichtung")
-    words, proj.language = align(vocals, lines, stanzas, model, language, device, breaks)
-    if not no_separate:                     # im vollen Mix gibt es keine Gesangspausen
+    if separated and proj.instrumental_ranges:
+        print(f"  {len(proj.instrumental_ranges)} Bereich(e) „rein instrumental“ werden ignoriert")
+        vocals = mute_ranges(vocals, proj.instrumental_ranges, tmp / "vocals_for_alignment.wav")
+    words, proj.language = align(vocals, lines, stanzas, model, language,
+                                 resolve_device(device), breaks)
+    if separated:                           # im vollen Mix gibt es keine Gesangspausen
         rejoined, moved, trimmed = fit_to_vocals(words, vocals)
         print(f"  Korrektur anhand der Gesangsspur: {rejoined} abgerutschte Wörter "
               f"zurückgeholt, {moved} aus Pausen verschoben, {trimmed} Wortenden gekürzt")
     proj.words = words
     proj.meta["alignment"] = {"model": model,
-                              "separator": "keine" if no_separate else proj.meta.get("separator")
-                              or (proj.meta.get("alignment") or {}).get("separator"),
+                              "separator": "keine" if not separated else proj.meta.get("separator")
+                              or pending.get("separator"),
                               "date": datetime.now().astimezone().isoformat(timespec="seconds")}
     proj.save()
     srt = proj.export_srt(end_of_line())
-    print(f"Projekt gespeichert: {folder / PROJECT_FILE}\nSRT: {srt}")
-    return proj, media
+    print(f"Projekt gespeichert: {proj.folder / PROJECT_FILE}\nSRT: {srt}")
+    return proj
 
 
 def render(proj: Project, *, media: Path | None = None, tmp: Path, offset=0.0,
@@ -203,6 +247,9 @@ def _add_prepare_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--separator", choices=["auto", "roformer", "demucs"], default="auto",
                    help="Trennverfahren (Standard: GPU → roformer, sonst demucs)")
     p.add_argument("--no-separate", action="store_true", help="Gesangstrennung überspringen")
+    p.add_argument("--no-align", action="store_true",
+                   help="nur Quelle + Trennung; danach im Editor Bereiche „rein instrumental“ "
+                        "markieren und mit 'align' ausrichten")
     p.add_argument("--reuse", action="store_true",
                    help="Neuesten vorhandenen Ordner wiederverwenden statt _vN anzulegen "
                         "(überspringt die Trennung)")
@@ -253,6 +300,11 @@ def main(argv=None) -> None:
     p_rend = sub.add_parser("render", parents=[common], help="Karaoke-Video aus project.json rendern")
     p_rend.add_argument("song", help="Ordnername in work/ (z.B. der_pfahl) oder Pfad")
     _add_render_args(p_rend)
+    p_align = sub.add_parser("align", parents=[common],
+                             help="Lyrics (neu) ausrichten – ignoriert Bereiche „rein instrumental“")
+    p_align.add_argument("song", help="Ordnername in work/ (z.B. der_pfahl) oder Pfad")
+    p_align.add_argument("-m", "--model", default="auto",
+                         help="Whisper-Modell (Standard: wie bei prepare gewählt, sonst medium)")
     p_ui = sub.add_parser("ui", help="Web-Oberfläche starten (Editor im Browser)")
     p_ui.add_argument("--lan", action="store_true",
                       help="auch von anderen Rechnern im Heimnetz erreichbar machen")
@@ -275,7 +327,17 @@ def main(argv=None) -> None:
                    device=args.device, marker=args.marker, strip_punct=args.strip_punct)
         return
 
+    if args.cmd == "align":
+        proj = Project.load(find_project_dir(args.song))
+        _apply_background(proj.folder, args.background)
+        with temp_dir(proj.folder) as tmp:
+            align_project(proj, tmp=tmp, model=args.model, device=args.device)
+        print(f"Fertig: {len(proj.words)} Wörter → {proj.folder}")
+        return
+
     lyrics_text, name = _lyrics_args(args, parser)
+    if args.cmd == "run" and args.no_align:
+        parser.error("--no-align geht nur mit prepare")
     folder = pick_workdir(name, args.reuse, args.workdir)
     folder.mkdir(parents=True, exist_ok=True)
     _apply_background(folder, args.background)
@@ -283,7 +345,12 @@ def main(argv=None) -> None:
         proj, media = prepare(args.source, lyrics_text, folder, tmp=tmp,
                               language=args.language, model=args.model, device=args.device,
                               separator=args.separator, no_separate=args.no_separate,
-                              meta={"title": args.title, "artist": args.artist})
+                              meta={"title": args.title, "artist": args.artist},
+                              align_now=not args.no_align)
+        if not proj.words:
+            print(f"Ausrichtung offen – Bereiche markieren, dann: "
+                  f"uv run karaoke.py align {proj.folder.name}")
+            return
         if args.cmd == "run":
             render(proj, media=media, tmp=tmp, offset=args.offset, config=args.config,
                    device=args.device, marker=args.marker, strip_punct=args.strip_punct)

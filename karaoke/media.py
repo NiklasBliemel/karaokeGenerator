@@ -222,6 +222,20 @@ def mix_vocal_ranges(instrumental: Path, vocals: Path, ranges, out: Path,
     return out
 
 
+def mute_ranges(audio: Path, ranges, out: Path, fade: float = 0.05) -> Path:
+    """Tonspur mit stumm geschalteten Bereichen (kurze Blenden) → out."""
+    import numpy as np
+    import soundfile as sf
+
+    data, sr = sf.read(str(audio), dtype="float32", always_2d=True)
+    t = np.arange(len(data), dtype=np.float32) / sr
+    env = np.ones(len(data), dtype=np.float32)
+    for a, b in ranges:
+        env = np.minimum(env, 1 - np.clip(np.minimum((t - a) / fade + 0.5, (b - t) / fade + 0.5), 0, 1))
+    sf.write(str(out), data * env[:, None], sr, subtype="FLOAT")
+    return out
+
+
 def suggest_meta(info: dict) -> dict:
     """Titel/Interpret aus YouTube-Angaben (yt-dlp-JSON) oder Datei-Tags ableiten."""
     title = (info.get("track") or "").strip()

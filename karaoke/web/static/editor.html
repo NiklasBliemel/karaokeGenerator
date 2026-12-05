@@ -52,6 +52,22 @@
       <button id="btn-next-warn" title="Nächste Warnung (N)">Nächste Warnung</button>
     </section>
 
+    <section id="align-box" class="align-box card" hidden>
+      <div>
+        <strong>Instrumental-Bereiche markieren, dann ausrichten</strong>
+        <p class="muted small">Die Gesangsspur ist getrennt. Klicke in der Wellenform auf Gesangs-Pakete, die
+          nicht gesungen werden – z.B. Summen, Begleitstimmen oder Reste der Instrumente. Sie werden blau:
+          Die Ausrichtung ignoriert sie, und im Video gehören sie zur Musik. Noch einmal klicken hebt es auf;
+          längere Stücke gehen auch mit „＋ Instrumental“. Mit „nur Gesang“ hört man am besten, was drin ist.
+          Nichts zu markieren? Dann direkt ausrichten.</p>
+        <div id="align-progress" class="align-progress" hidden>
+          <div class="progress"><div id="align-bar"></div></div>
+          <span id="align-msg" class="small"></span>
+        </div>
+      </div>
+      <button id="btn-align" class="primary">Lyrics ausrichten</button>
+    </section>
+
     <section id="preview" class="preview"><div id="preview-bg"></div><div id="preview-inner"></div></section>
 
     <section class="timeline-wrap">
@@ -101,7 +117,8 @@
         <div><kbd>Strg/⌘</kbd>+<kbd>Z</kbd> rückgängig</div>
         <div><kbd>+</kbd> / <kbd>−</kbd> Zoom</div>
         <div>Zeitleiste: Wort ziehen = verschieben, Rand ziehen = Anfang/Ende,
-          mit <kbd>Umschalt</kbd> ganze Zeile verschieben; Klick in die Wellenform = dorthin springen;
+          mit <kbd>Umschalt</kbd> ganze Zeile verschieben; Klick auf ein Gesangs-Paket in der Wellenform =
+          als rein instrumental markieren (blau) bzw. wieder aufheben; Klick daneben oder Ziehen = dorthin springen;
           Mausrad/Trackpad = scrollen, mit <kbd>Strg/⌘</kbd> = zoomen</div>
         <div>Doppelklick auf ein Wort im Text = ändern (mit Leerzeichen in mehrere Wörter teilen, leer = löschen)</div>
         <div><kbd>W</kbd> Wort einfügen, <kbd>Z</kbd> Zeile einfügen, <kbd>U</kbd> Zeilenumbruch setzen/entfernen,

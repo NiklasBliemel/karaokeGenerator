@@ -116,12 +116,14 @@ def list_projects():
                 continue
             video = d / "karaoke_video.mp4"
             meta = read_meta(d)
+            pending = has_proj and bool((meta.get("alignment") or {}).get("pending"))
             out.append({
                 "name": d.name,
                 "title": meta.get("title") or default_title(d.name),
                 "artist": meta.get("artist") or "",
                 "modified": max(f.stat().st_mtime for f in d.iterdir()) if any(d.iterdir()) else 0,
                 "has_video": video.exists(),
+                "pending": pending,
                 "has_background": find_background(d) is not None,
                 "video_outdated": video.exists() and has_proj
                 and (d / PROJECT_FILE).stat().st_mtime > video.stat().st_mtime,
@@ -140,6 +142,9 @@ def get_project(name: str):
         "lyrics": proj.lyrics,
         "words": [w.__dict__ for w in proj.words],
         "instrumental_ranges": proj.instrumental_ranges,
+        "alignment_pending": not proj.words and bool(proj.lyrics.strip()),
+        "align_job": next((j["id"] for j in _jobs.values() if j["kind"] == "align"
+                           and j["project"] == name and j["status"] in ("waiting", "running")), None),
         "has_video": proj.video_path.exists(),
         "background": bg.name if (bg := proj.background) else None,
         "tracks": [t for t in ("vocals", "instrumental") if (proj.folder / f"{t}.wav").exists()],
@@ -199,6 +204,20 @@ def save_words(name: str, body: WordsIn):
         proj.instrumental_ranges = clean_ranges(body.instrumental_ranges)
     proj.save()
     proj.export_srt(end_of_line())
+    return {"ok": True, "saved": time.time()}
+
+
+class RangesIn(BaseModel):
+    instrumental_ranges: list[tuple[float, float]]
+
+
+@app.put("/api/projects/{name}/ranges")
+def save_ranges(name: str, body: RangesIn):
+    """Nur die Bereiche „rein instrumental“ speichern – z.B. vor der Ausrichtung,
+    wenn es noch keine Wörter gibt."""
+    proj = _project(name)
+    proj.instrumental_ranges = clean_ranges(body.instrumental_ranges)
+    proj.save()
     return {"ok": True, "saved": time.time()}
 
 
@@ -646,6 +665,9 @@ class PrepareIn(BaseModel):
     background: str | None = None   # Upload-ID eines Hintergrundbilds (optional)
     language: str | None = None
     model: str = "auto"
+    # erst nur trennen, im Editor Bereiche „rein instrumental“ markieren,
+    # dann ausrichten (POST /api/projects/{name}/align)
+    mark_first: bool = False
 
 
 @app.post("/api/prepare")
@@ -683,18 +705,21 @@ def start_prepare(body: PrepareIn):
         folder.mkdir(parents=True)          # Namen sofort reservieren
         job = {"id": uuid.uuid4().hex[:8], "kind": "prepare", "project": folder.name,
                "status": "waiting", "progress": 0.0, "step": 0,
-               "message": "Wartet …", "detail": "", "log": [], "error": None}
+               "message": "Wartet …", "detail": "", "log": [], "error": None,
+               "steps": STEPS_SPLIT if body.mark_first else STEPS}
         _jobs[job["id"]] = job
     _install_router()
     threading.Thread(target=_prepare_job,
                      args=(job, folder, name, source, body.upload, body.lyrics, language, body.model,
                            {"title": body.title.strip(), "artist": body.artist.strip()},
-                           background),
+                           background, not body.mark_first),
                      daemon=True).start()
     return job
 
 
 STEPS = {1: (0.0, 0.1), 2: (0.1, 0.6), 3: (0.6, 1.0)}   # Anteil am Gesamtfortschritt
+STEPS_SPLIT = {1: (0.0, 0.15), 2: (0.15, 1.0)}          # erst nur Quelle + Trennung
+STEPS_ALIGN = {3: (0.0, 1.0)}                           # Ausrichtung allein
 STEP_NAMES = {1: "Quelle laden", 2: "Gesang trennen", 3: "Wörter ausrichten"}
 
 
@@ -725,7 +750,9 @@ class _JobLog:
         if m:
             job["step"] = int(m.group(1))
             job["message"] = STEP_NAMES.get(job["step"], line) + " …"
-            job["progress"] = max(job["progress"], STEPS[job["step"]][0])
+            steps = job.get("steps") or STEPS
+            if job["step"] in steps:
+                job["progress"] = max(job["progress"], steps[job["step"]][0])
         if not self.PCT_RE.search(line):
             job["log"] = (job["log"] + [line])[-200:]
 
@@ -733,7 +760,10 @@ class _JobLog:
         m = self.PCT_RE.search(text)
         if not m or not self.job["step"]:
             return
-        lo, hi = STEPS[self.job["step"]]
+        steps = self.job.get("steps") or STEPS
+        if self.job["step"] not in steps:
+            return
+        lo, hi = steps[self.job["step"]]
         f = min(int(m.group(1)), 100) / 100
         self.job["progress"] = round(max(self.job["progress"], lo + (hi - lo) * f), 3)
         self.job["detail"] = text.strip()[:160]
@@ -770,7 +800,7 @@ def _install_router() -> None:
 
 def _prepare_job(job: dict, folder: Path, name: str, source: str, upload: str | None,
                  lyrics: str, language: str | None, model: str, meta: dict,
-                 background: Path | None = None) -> None:
+                 background: Path | None = None, align_now: bool = True) -> None:
     from ..cli import prepare, temp_dir
 
     tid = threading.get_ident()
@@ -780,7 +810,8 @@ def _prepare_job(job: dict, folder: Path, name: str, source: str, upload: str | 
             job.update(status="running", message="Starte …")
             with temp_dir(folder) as tmp:
                 proj, _ = prepare(source, lyrics, folder, tmp=tmp,
-                                  language=language, model=model, meta=meta)
+                                  language=language, model=model, meta=meta,
+                                  align_now=align_now)
             if upload:                      # Datei in den Song-Ordner übernehmen
                 src = Path(source)
                 dest = folder / f"source{src.suffix.lower()}"
@@ -796,11 +827,64 @@ def _prepare_job(job: dict, folder: Path, name: str, source: str, upload: str | 
         LYRICS_DIR.mkdir(exist_ok=True)
         (LYRICS_DIR / f"{name}.txt").write_text(lyrics.strip() + "\n", encoding="utf-8")
         job.update(status="done", progress=1.0, message="Fertig", detail="",
-                   words=len(proj.words))
+                   words=len(proj.words), pending=not proj.words)
     except BaseException as exc:            # auch SystemExit
         shutil.rmtree(folder, ignore_errors=True)
         job.update(status="error", error=str(exc) or exc.__class__.__name__,
                    message="Fehler bei der Vorbereitung")
+    finally:
+        _capture.pop(tid, None)
+
+
+# --------------------------------------------------------------------------- #
+# Ausrichtung allein (nach dem Markieren der Bereiche „rein instrumental“)
+# --------------------------------------------------------------------------- #
+class AlignIn(BaseModel):
+    model: str | None = None
+
+
+@app.post("/api/projects/{name}/align")
+def start_align(name: str, body: AlignIn | None = None):
+    proj = _project(name)
+    if not proj.lyrics.strip():
+        raise HTTPException(400, "Projekt enthält keine Lyrics")
+    if not proj.vocals.exists():
+        raise HTTPException(400, "vocals.wav fehlt – ohne Gesangsspur geht die Ausrichtung nicht")
+    model = (body.model if body else None) or None
+    if model and model not in ("auto", "tiny", "base", "small", "medium", "large-v3"):
+        raise HTTPException(400, "Unbekanntes Whisper-Modell")
+    with _lock:
+        if job := _busy(name):
+            if job["kind"] == "align":
+                return job
+            raise HTTPException(409, f"„{name}“ wird gerade benutzt ({job['message']}) – "
+                                     "bitte warten, bis der Job fertig ist")
+        job = {"id": uuid.uuid4().hex[:8], "kind": "align", "project": name,
+               "status": "waiting", "progress": 0.0, "step": 0,
+               "message": "Wartet …", "detail": "", "log": [], "error": None,
+               "steps": STEPS_ALIGN}
+        _jobs[job["id"]] = job
+    _install_router()
+    threading.Thread(target=_align_job, args=(job, name, model), daemon=True).start()
+    return job
+
+
+def _align_job(job: dict, name: str, model: str | None) -> None:
+    from ..cli import align_project, temp_dir
+
+    tid = threading.get_ident()
+    _capture[tid] = _JobLog(job)
+    try:
+        with _prepare_lock:
+            job.update(status="running", message="Wörter ausrichten …")
+            proj = _project(name)           # frisch laden: gerade markierte Bereiche
+            with temp_dir(proj.folder) as tmp:
+                align_project(proj, tmp=tmp, model=model)
+        job.update(status="done", progress=1.0, message="Fertig", detail="",
+                   words=len(proj.words))
+    except BaseException as exc:
+        job.update(status="error", error=str(exc) or exc.__class__.__name__,
+                   message="Fehler bei der Ausrichtung")
     finally:
         _capture.pop(tid, None)
 

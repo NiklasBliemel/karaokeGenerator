@@ -27,6 +27,9 @@ const S = {
   drag: null, curLine: -1,
   ranges: [],               // Bereiche „rein instrumental“ [{a, b}]
   instMode: false,          // Ziehen in der Zeitleiste legt einen Bereich an
+  packets: [],              // Gesangs-Pakete der Gesangsspur [{a, b}] – per Klick instrumental
+  hoverPacket: null,
+  pending: false,           // Ausrichtung steht noch aus (erst Bereiche markieren)
 };
 
 // --------------------------------------------------------------------------
@@ -111,8 +114,21 @@ async function load() {
   S.style = style;
   showBackground();
   S.levels = levels;
-  if (!S.words.length) throw new Error("Projekt enthält keine Wortzeiten");
+  S.pending = !!proj.alignment_pending;
+  if (!S.words.length && !S.pending) throw new Error("Projekt enthält keine Wortzeiten");
   if (!proj.tracks.length) throw new Error("vocals.wav / instrumental.wav fehlen");
+  if (S.pending) {
+    $("loading").textContent = "Lade Audio …";
+    await Player.init(proj.tracks);
+    S.duration = Player.duration();
+    computePackets();
+    $("loading").hidden = true;
+    $("main").hidden = false;
+    resizeCanvas();
+    setupPending(proj);
+    requestAnimationFrame(tick);
+    return;
+  }
   buildLines();
   if (style.has_font) {
     try { const f = new FontFace("KaraokeFont", "url(/api/font)"); await f.load(); document.fonts.add(f); }
@@ -121,6 +137,7 @@ async function load() {
   $("loading").textContent = "Lade Audio …";
   await Player.init(proj.tracks);
   S.duration = Math.max(Player.duration(), S.words[S.words.length - 1].end + 1);
+  computePackets();
   $("loading").hidden = true;
   $("main").hidden = false;
   if (proj.has_video) showDownload();
@@ -218,7 +235,11 @@ async function save() {
   S.saving = true; S.dirty = false;
   setStatus("Speichere …", "muted");
   try {
-    await fetch(api("/words"), {
+    if (S.pending) await fetch(api("/ranges"), {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ instrumental_ranges: S.ranges.map(r => [r.a, r.b]) }),
+    }).then(json);
+    else await fetch(api("/words"), {
       method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ words: S.words.map(w => ({ text: w.text, start: w.start, end: w.end,
                                                          line_end: !!w.line_end, stanza: w.stanza ?? 0 })),
@@ -288,6 +309,7 @@ function nextWarning() {
 // Auswahl, Inspector, Lyrics
 // --------------------------------------------------------------------------
 function select(i, reveal = true) {
+  if (!S.words.length) return;
   S.sel = clamp(i, 0, S.words.length - 1);
   updateInspector();
   updateLyricsClasses();
@@ -295,6 +317,7 @@ function select(i, reveal = true) {
 }
 function updateInspector() {
   const w = S.words[S.sel];
+  if (!w) return;
   if (document.activeElement !== $("w-text")) $("w-text").value = w.text;
   if (document.activeElement !== $("w-start")) $("w-start").value = w.start.toFixed(2);
   if (document.activeElement !== $("w-end")) $("w-end").value = w.end.toFixed(2);
@@ -617,8 +640,18 @@ function drawTimeline(now) {
       for (let f = f0; f < f1 && f < L.db.length; f++) if (f >= 0 && L.db[f] > m) m = L.db[f];
       if (m === -999) continue;
       const v = clamp((m - floor) / 50, 0, 1) * h;
-      g.fillStyle = m < L.ref - 25 ? css("--wave-quiet") : css("--wave");
+      g.fillStyle = m < L.ref - 25 ? css("--wave-quiet") : inRange(x2t(x + 0.5)) ? RANGE_EDGE : css("--wave");
       g.fillRect(x, top + (h - v) / 2, 1, Math.max(1, v));
+    }
+    // Gesangs-Pakete: anklickbar (blau = rein instrumental)
+    for (const p of S.packets) {
+      const x0 = t2x(p.a), x1 = t2x(p.b);
+      if (x1 < 0 || x0 > W || x1 - x0 < 3) continue;
+      const hov = p === S.hoverPacket;
+      if (!hov && packetCovered(p)) continue;
+      g.strokeStyle = hov ? RANGE_EDGE : line; g.lineWidth = hov ? 2 : 1;
+      if (hov) { g.fillStyle = RANGE_FILL; g.fillRect(x0, top, x1 - x0, h); }
+      g.strokeRect(x0 + .5, top + .5, x1 - x0 - 1, h - 1);
     }
   }
   // Bereiche „rein instrumental“
@@ -692,6 +725,48 @@ function hitRange(x, y) {
   return null;
 }
 function inRange(t) { return S.ranges.some(r => t >= r.a && t < r.b); }
+
+/* Gesangs-Pakete: zusammenhängender Gesang in der Gesangsspur (wie bei der
+   Ausrichtung: höchstens 25 dB unter dem lauten Gesang), kurze Lücken < 0,25 s
+   zählen mit. Ein Klick macht ein Paket „rein instrumental“ (oder wieder nicht). */
+const PACKET_DB = 25, PACKET_GAP = 0.25, PACKET_MIN = 0.1, PACKET_PAD = 0.05;
+function computePackets() {
+  const L = S.levels; S.packets = [];
+  if (!L) return;
+  let a = null, last = null;
+  const flush = () => { if (a !== null && last - a >= PACKET_MIN) S.packets.push({ a, b: last }); };
+  for (let f = 0; f < L.db.length; f++) {
+    if (L.db[f] < L.ref - PACKET_DB) continue;
+    const t = f * L.frame;
+    if (a === null || t - last > PACKET_GAP) { flush(); a = t; }
+    last = t + L.frame;
+  }
+  flush();
+}
+function packetAt(t) { return S.packets.find(p => t >= p.a && t <= p.b) || null; }
+function packetCovered(p) { return S.ranges.some(r => r.a <= p.a + 1e-6 && r.b >= p.b - 1e-6); }
+function packetBounds(p) {                    // mit kleinem Rand, aber nie ins Nachbarpaket
+  const k = S.packets.indexOf(p), prev = S.packets[k - 1], next = S.packets[k + 1];
+  return [Math.max(p.a - PACKET_PAD, prev ? (prev.b + p.a) / 2 : 0),
+          Math.min(p.b + PACKET_PAD, next ? (p.b + next.a) / 2 : S.duration)];
+}
+function togglePacket(p) {
+  pushHistory();
+  const [lo, hi] = packetBounds(p);
+  if (packetCovered(p)) {                     // aus den Bereichen herausschneiden
+    const out = [];
+    for (const r of S.ranges) {
+      if (r.b <= lo || r.a >= hi) { out.push(r); continue; }
+      if (lo - r.a >= 0.1) out.push({ a: r.a, b: lo });
+      if (r.b - hi >= 0.1) out.push({ a: hi, b: r.b });
+    }
+    S.ranges = out;
+  } else {
+    S.ranges.push({ a: lo, b: hi });
+  }
+  tidyRanges();
+  changed();
+}
 function tidyRanges() {
   S.ranges.sort((p, q) => p.a - q.a);
   const out = [];
@@ -723,6 +798,8 @@ cv.addEventListener("pointerdown", e => {
     const r = { a: x2t(x), b: x2t(x) };
     S.drag = { mode: "rb", r, x0: x, snap: snapshot(), moved: false, isNew: true };
     S.ranges.push(r);
+  } else if (!h && y >= TL.waveY && packetAt(x2t(x))) {
+    S.drag = { mode: "packet", p: packetAt(x2t(x)), x0: x, moved: false };
   } else if (h) {
     select(h.i, false);
     const l = S.lines[S.lineOf[h.i]];
@@ -737,8 +814,17 @@ cv.addEventListener("pointermove", e => {
   const d = S.drag;
   if (!d) {
     const h = hit(x, y), rh = hitRange(x, y);
-    cv.style.cursor = rh ? (rh.mode === "del" ? "pointer" : "ew-resize")
+    const pk = !rh && !h && !S.instMode && y >= TL.waveY ? packetAt(x2t(x)) : null;
+    S.hoverPacket = pk;
+    cv.title = pk ? (packetCovered(pk) ? "Klick: wieder als Gesang werten" : "Klick: als rein instrumental markieren") : "";
+    cv.style.cursor = rh ? (rh.mode === "del" ? "pointer" : "ew-resize") : pk ? "pointer"
       : S.instMode ? "copy" : !h ? "crosshair" : h.mode === "move" ? "grab" : "ew-resize";
+    return;
+  }
+  if (d.mode === "packet") {                  // gezogen statt geklickt: springen
+    if (Math.abs(x - d.x0) < 4) return;
+    S.drag = { mode: "seek" }; S.hoverPacket = null;
+    Player.seek(x2t(x));
     return;
   }
   if (d.mode === "seek") { Player.seek(x2t(x)); return; }
@@ -760,8 +846,10 @@ cv.addEventListener("pointermove", e => {
   S._sched = null;
   updateInspector();
 });
+cv.addEventListener("pointerleave", () => { if (!S.drag) S.hoverPacket = null; });
 cv.addEventListener("pointerup", () => {
   const d = S.drag; S.drag = null;
+  if (d && d.mode === "packet") { togglePacket(d.p); return; }
   if (d && (d.mode === "ra" || d.mode === "rb")) {
     if (!d.moved) { if (d.isNew) S.ranges.pop(); else Player.seek(d.mode === "ra" ? d.r.a : d.r.b); return; }
     S.hist.push(d.snap); S.fut = [];
@@ -838,6 +926,8 @@ document.addEventListener("keydown", e => {
   if (mod && k === "z") { e.preventDefault(); e.shiftKey ? redo() : undo(); return; }
   if (mod && k === "y") { e.preventDefault(); redo(); return; }
   if (mod) return;
+  // vor der Ausrichtung gibt es keine Wörter: nur Abspielen, Zoom, Bereiche
+  if (S.pending && !([" ", "Escape", "+", "=", "-"].includes(e.key) || k === "i")) return;
   let handled = true;
   switch (e.key) {
     case " ": S.tap ? tapNow() : Player.toggle(); break;
@@ -925,6 +1015,56 @@ function showDownload() {
   $("render-box").hidden = false;
   const a = $("render-dl");
   a.href = api("/video") + "?t=" + Date.now(); a.download = fileName() + ".mp4"; a.hidden = false;
+}
+
+// --------------------------------------------------------------------------
+// Vor der Ausrichtung: Bereiche markieren, dann „Lyrics ausrichten“
+// --------------------------------------------------------------------------
+function setupPending(proj) {
+  document.body.classList.add("pending");
+  $("align-box").hidden = false;
+  const box = $("lyrics");
+  box.classList.add("plain");
+  box.textContent = proj.lyrics;
+  Player.pos = S.lastPos = Math.max(0, (S.packets[0]?.a ?? 1) - 1);
+  setStatus(S.ranges.length ? "Gespeichert" : "", "muted");
+  if (proj.align_job) followAlign({ id: proj.align_job, status: "running", progress: 0, message: "Ausrichtung läuft …" });
+}
+$("btn-align").onclick = async () => {
+  $("btn-align").disabled = true;
+  try {
+    await flushSave();                        // markierte Bereiche zuerst speichern
+    const job = await fetch(api("/align"), {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    }).then(json);
+    followAlign(job);
+  } catch (e) {
+    $("align-progress").hidden = false;
+    $("align-msg").textContent = "Fehler: " + e.message;
+    $("btn-align").disabled = false;
+  }
+};
+async function followAlign(job) {
+  $("btn-align").disabled = true;
+  $("align-progress").hidden = false;
+  try {
+    while (job.status === "waiting" || job.status === "running") {
+      $("align-bar").style.width = (job.progress * 100).toFixed(0) + "%";
+      $("align-msg").textContent = job.status === "waiting"
+        ? "Wartet, bis eine andere Vorbereitung fertig ist …"
+        : (job.message || "Ausrichtung läuft …") + (job.detail ? " – " + job.detail : "");
+      await new Promise(r => setTimeout(r, 1000));
+      job = await fetch(`/api/jobs/${job.id}`).then(json);
+    }
+    if (job.status === "error") throw new Error(job.error);
+    $("align-bar").style.width = "100%";
+    $("align-msg").textContent = `Fertig – ${job.words} Wörter ausgerichtet. Lade den Editor …`;
+    await flushSave();
+    setTimeout(() => location.reload(), 600);
+  } catch (e) {
+    $("align-msg").textContent = "Fehler bei der Ausrichtung: " + e.message;
+    $("btn-align").disabled = false;
+  }
 }
 
 // --------------------------------------------------------------------------

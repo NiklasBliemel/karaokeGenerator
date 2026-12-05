@@ -43,3 +43,7 @@ details summary { cursor: pointer; }
 .bg-thumb { flex: none; width: 160px; aspect-ratio: 16 / 9; border-radius: 6px; overflow: hidden;
   background: #000; border: 1px solid var(--line); }
 .bg-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+/* Ablauf: erst Instrumental-Bereiche markieren, dann ausrichten */
+label.check { display: flex; gap: 12px; align-items: flex-start; cursor: pointer; }
+label.check input { width: 18px; height: 18px; margin: 2px 0 0; flex: none; cursor: pointer; }

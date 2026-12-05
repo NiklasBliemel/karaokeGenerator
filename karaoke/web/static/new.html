@@ -89,10 +89,18 @@
         </div>
       </details>
 
+      <label class="check card pad">
+        <input type="checkbox" id="mark-first" checked>
+        <span><strong>Vor dem Ausrichten Instrumental-Bereiche markieren</strong><br>
+          <span class="muted small">Nach der Gesangstrennung öffnet sich der Editor: Gesangs-Pakete, die nicht
+          gesungen werden (Summen, Begleitstimmen), per Klick blau markieren – die Ausrichtung ignoriert sie
+          danach und im Video gehören sie zur Musik.</span></span>
+      </label>
+
       <p id="form-error" class="error" hidden></p>
       <div class="row">
         <button id="btn-start" type="submit" class="primary big">Start</button>
-        <span class="muted small">Download, Gesangstrennung und Ausrichtung – dauert je nach Rechner
+        <span class="muted small" id="start-note">Download, Gesangstrennung und Ausrichtung – dauert je nach Rechner
           einige Minuten. Danach öffnet sich der Editor.</span>
       </div>
     </form>
@@ -103,7 +111,7 @@
         <li data-step="0">Dateien hochladen</li>
         <li data-step="1">Quelle laden</li>
         <li data-step="2">Gesang trennen</li>
-        <li data-step="3">Wörter ausrichten</li>
+        <li data-step="3" id="step3">Wörter ausrichten</li>
       </ol>
       <div class="progress wide"><div id="pg-bar"></div></div>
       <div id="pg-msg"></div>

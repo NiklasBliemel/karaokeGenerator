@@ -107,8 +107,10 @@
         meta.className = "muted"; meta.textContent = fmtDate(p.modified);
         li.append(meta);
         const badge = document.createElement("span");
-        badge.className = "badge" + (p.video_outdated ? " warn" : "");
-        badge.textContent = !p.has_video ? "kein Video" : p.video_outdated ? "Video veraltet" : "Video";
+        badge.className = "badge" + (p.video_outdated || p.pending ? " warn" : "");
+        badge.textContent = p.pending ? "Ausrichtung offen" : !p.has_video ? "kein Video"
+          : p.video_outdated ? "Video veraltet" : "Video";
+        if (p.pending) badge.title = "Im Editor Instrumental-Bereiche markieren, dann „Lyrics ausrichten“";
         li.append(badge);
         if (p.has_video) {
           const dl = document.createElement("a");
@@ -219,7 +221,7 @@
         } else if (j.status === "error") {
           msg.textContent = "Fehler: " + j.error;
         } else {
-          msg.textContent = (j.kind === "prepare" ? "Vorbereitung: " : "") +
+          msg.textContent = ({ prepare: "Vorbereitung: ", align: "Ausrichtung: " }[j.kind] || "") +
             (j.status === "waiting" ? "wartet …" : j.message) + " " + Math.round(j.progress * 100) + " %";
         }
         if (j.status === "done" || j.status === "error") {

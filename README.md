@@ -72,6 +72,7 @@ uv run karaoke.py ui
 
 1. **+ Neuer Song**: YouTube-Link einfügen oder eine Video-/Audiodatei wählen, **Titel und Interpret** prüfen (werden von YouTube bzw. aus dem Dateinamen vorgeschlagen), Lyrics einfügen (oder aus `lyrics/` laden), optional ein **Hintergrundbild** wählen → **Start**.
 2. Download, Gesangstrennung und Ausrichtung laufen im Hintergrund mit Fortschrittsanzeige (die Seite darf geschlossen werden). Danach öffnet sich der Editor.
+   Mit **„Vor dem Ausrichten Instrumental-Bereiche markieren“** (Standard) öffnet sich der Editor schon nach der Gesangstrennung: In der Wellenform auf Gesangs-Pakete klicken, die nicht gesungen werden (Summen, Begleitstimmen, Instrumenten-Reste) – sie werden blau, also „rein instrumental“. Dann **Lyrics ausrichten**: Die Ausrichtung ignoriert die blauen Stellen (die Gesangsspur ist dort stumm geschaltet). Bis dahin steht der Song in der Liste als „Ausrichtung offen“.
 3. Wortzeiten prüfen und nachbessern (siehe [Editor](#editor-wortzeiten-prüfen-und-nachbessern)) → **Video rendern** → Download.
 
 **Exportieren:** Auf der Startseite einen oder mehrere Songs anhaken → **Exportieren …** → Lautstärke des Gesangs wählen (0 % = reines Karaoke, z.B. 30 % = Gesang leise zur Orientierung, 100 % = wie das Original) → der Download startet, sobald alles fertig ist; mehrere Songs kommen als ZIP. Fehlende oder veraltete Videos werden dabei automatisch gerendert, danach wird nur noch der Ton neu gemischt (geht schnell). Bereiche „rein instrumental“ enthalten die Gesangsspur immer. Die Exportdateien liegen in `work/_exports/` und werden nach einem Tag beim nächsten Export aufgeräumt.
@@ -123,6 +124,8 @@ uv run karaoke.py render songname
 | Befehl | Wirkung |
 |---|---|
 | `prepare QUELLE LYRICS` | Video laden, Gesang trennen, Wörter ausrichten → `work/songname/project.json` + SRT |
+| `prepare … --no-align` | nur Video laden und Gesang trennen – danach im Editor Gesangs-Pakete als „rein instrumental“ markieren |
+| `align SONG` | Lyrics (neu) ausrichten; Bereiche „rein instrumental“ werden ignoriert (überschreibt die Wortzeiten) |
 | `render SONG` | Karaoke-Video aus `project.json` rendern (Quelle wird bei Bedarf neu geladen) |
 | `run QUELLE LYRICS` | beides nacheinander – entspricht dem früheren `karaoke_srt.py`, das weiterhin funktioniert |
 
@@ -166,6 +169,7 @@ Der Browser öffnet sich mit der Song-Liste (`http://127.0.0.1:8000`); jeder Son
 - **Tasten**: Leertaste Abspielen, ←/→ Wort wählen, `A`/`S` Anfang −/+ 50 ms, `D`/`F` Ende −/+ 50 ms (mit Umschalt 10 ms), `L` Zeile abspielen, Strg/⌘+Z rückgängig. Alle Tasten stehen unten im Editor.
 - **Titel und Interpret**: Klick auf den Titel oben links (auch für ältere Songs; „Vorschlag aus der Quelle“ holt die Angaben von YouTube). Sie landen in `metadata.json`, beim Rendern in der Videodatei und im Download-Namen („Interpret - Titel.mp4“).
 - **Wörter und Zeilen hinzufügen/löschen** (Knöpfe unter der Zeitleiste): **＋ Wort** (`W`) fügt hinter dem gewählten Wort ein, **＋ Zeile** (`Z`) hinter der gewählten Zeile – in die Pause danach bzw. ab der Abspielposition, falls die dort liegt; danach die Wörter in der Zeitleiste zurechtziehen. **↵ Umbruch** (`U`) teilt die Zeile hinter dem gewählten Wort bzw. führt sie mit der nächsten zusammen, **¶ Strophe** beginnt ab der Zeile eine neue Strophe bzw. verbindet sie mit der vorigen. **✕ Wort** (`Entf`) und **✕ Zeile** (`Umschalt`+`Entf`) löschen. Im Wortfeld bzw. per Doppelklick im Text: mehrere Wörter mit Leerzeichen teilen sich die Zeit des Worts, leerer Text löscht es. Alles mit Rückgängig.
+- **Gesangs-Pakete**: Ein Klick auf ein Paket in der Wellenform (zusammenhängender Gesang) markiert es als „rein instrumental“ (blau), ein zweiter Klick hebt das wieder auf. Klick daneben oder Ziehen springt wie bisher.
 - **Bereiche „rein instrumental“** (`I` oder **＋ Instrumental**, dann in der Zeitleiste ziehen): Stellen, an denen die Gesangsspur nur Summen, Begleitstimmen o.ä. enthält, die nicht mitgesungen werden. Beim Rendern wird die Gesangsspur dort in die Musik gemischt. Blaue Ränder in der Wellenform verschieben, ✕ löscht; „Ton: nur Musik (wie im Video)“ spielt es so ab, wie es im Video klingt. Gespeichert in `project.json`.
 - **Hintergrund**: Knopf oben rechts – ein Standbild (JPG, PNG, WebP) statt des Videos der Quelle setzen oder wieder entfernen. Es wird bildfüllend auf 1920×1080 zugeschnitten und wie das Video über `video_brightness` abgedunkelt; die Vorschau im Editor zeigt es schon an. Danach neu rendern.
 - Änderungen werden automatisch gespeichert (`project.json` und SRT). **Video rendern** erzeugt das Video und bietet es danach zum Download an.
