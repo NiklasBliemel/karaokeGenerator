@@ -87,3 +87,10 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 body.pending #preview, body.pending .inspector, body.pending #btn-tap, body.pending #warn-info,
 body.pending #btn-next-warn, body.pending #btn-render, body.pending #btn-realign, body.pending #render-box { display: none !important; }
 #lyrics.plain { white-space: pre-wrap; color: var(--muted); }
+
+/* Hintergrundgesang */
+.lyrics .backing { color: var(--muted); font-style: italic; margin-left: 4px; cursor: pointer; }
+.pv-backing {
+  position: absolute; top: 100%; left: 0; right: 0; font-size: 55%;
+  paint-order: stroke fill;
+}

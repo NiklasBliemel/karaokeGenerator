@@ -43,6 +43,7 @@ COUNTDOWN_DOTS = 3          # Punkte (= Sekunden) vor dem Einsatz
 MAX_WIDTH = 0.9             # Zeile darf max. 90 % der Bildbreite einnehmen
 WORD_GAP = 0.18             # zusätzlicher Wortabstand (× Schriftgröße)
 STROKE = 0.08               # Konturstärke (× Schriftgröße)
+BACKING_SIZE = 0.55         # Hintergrundgesang unter der Zeile (× Schriftgröße)
 DEFAULT_BRIGHTNESS = 0.5    # Helligkeit des Hintergrundvideos (1 = original, 0 = schwarz)
 
 
@@ -174,6 +175,8 @@ class Line:
     vanish: float = 0.0
     countdown: bool = False
     stanza: int = 0
+    backing: str = ""      # Hintergrundgesang: klein, in Klammern, nicht eingefärbt
+    main_h: int = 0        # Höhe der eigentlichen Zeile (ohne Hintergrundgesang)
 
     @property
     def start(self) -> float:
@@ -190,7 +193,8 @@ def group_lines(words) -> list[Line]:
     for w in words:
         cur.append((w.text, w.start, w.end))
         if w.line_end:
-            lines.append(Line(cur, stanza=getattr(w, "stanza", 0)))
+            lines.append(Line(cur, stanza=getattr(w, "stanza", 0),
+                              backing=getattr(w, "backing", "") or ""))
             cur = []
     if cur:
         lines.append(Line(cur, stanza=getattr(words[-1], "stanza", 0)))
@@ -221,22 +225,44 @@ def render_line(line: Line, style: Style, W: int, H: int) -> None:
     stroke = max(1, round(px * STROKE))
     pad = stroke + 4
     asc, desc = font.getmetrics()
-    w = int(width) + 2 * pad
-    h = asc + desc + 2 * pad
+    main_w = int(width) + 2 * pad
+    main_h = asc + desc + 2 * pad
+    # Hintergrundgesang: kleiner, mittig unter der Zeile, in beiden Bildern in
+    # der Grundfarbe – die fließende Füllung färbt ihn also nie ein
+    bfont = bw = bh = bstroke = None
+    if line.backing:
+        bpx = max(8, round(px * BACKING_SIZE))
+        bfont = style.font(bpx)
+        btext = f"({line.backing})"
+        while bpx > 8 and bfont.getlength(btext) > W * MAX_WIDTH:
+            bpx = int(bpx * 0.95)
+            bfont = style.font(bpx)
+        bstroke = max(1, round(bpx * STROKE))
+        basc, bdesc = bfont.getmetrics()
+        bw = int(bfont.getlength(btext)) + 2 * (bstroke + 4)
+        bh = basc + bdesc + 2 * (bstroke + 2)
+    w = max(main_w, bw or 0)
+    h = main_h + (bh or 0)
+    ox = (w - main_w) // 2                  # Hauptzeile mittig, falls der Zusatz breiter ist
 
     imgs = []
     for fill in (style.main, style.coloring):
         img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
         draw = ImageDraw.Draw(img)
         for t, x in zip(texts, xs):
-            draw.text((pad + x, pad), t, font=font, fill=fill + (255,),
+            draw.text((ox + pad + x, pad), t, font=font, fill=fill + (255,),
                       stroke_width=stroke, stroke_fill=style.accent + (255,))
+        if bfont:
+            draw.text(((w - bw) // 2 + bstroke + 4, main_h - pad // 2), btext, font=bfont,
+                      fill=style.main + (255,), stroke_width=bstroke,
+                      stroke_fill=style.accent + (255,))
         imgs.append(np.asarray(img).copy())
     line.base, line.sung = imgs
+    line.main_h = main_h
 
     # Pixelbereich jedes Worts (inkl. Kontur) für die fließende Füllung
     for (t, s, e), x in zip(line.words, xs):
-        line.spans.append((pad + x - stroke, pad + x + font.getlength(t) + stroke, s, e))
+        line.spans.append((ox + pad + x - stroke, ox + pad + x + font.getlength(t) + stroke, s, e))
 
 
 def schedule(lines: list[Line], style: Style, W: int, H: int) -> None:
@@ -248,6 +274,11 @@ def schedule(lines: list[Line], style: Style, W: int, H: int) -> None:
     nicht auf dem Bildschirm."""
     ys = [style.y1, style.y2]
     n = max(1, min(style.slots, len(ys)))
+    # Hintergrundgesang hängt unter der Zeile: obere Zeile so weit anheben,
+    # dass er nicht in die untere ragt
+    extra = max((ln.base.shape[0] - ln.main_h for ln in lines), default=0)
+    if extra and n > 1:
+        ys[0] += extra / H
     # Position innerhalb der Strophe und erste Zeile der jeweils nächsten Strophe
     starts = [i for i in range(len(lines)) if i == 0 or lines[i].stanza != lines[i - 1].stanza]
     pos = [i - max(s for s in starts if s <= i) for i in range(len(lines))]
@@ -256,7 +287,7 @@ def schedule(lines: list[Line], style: Style, W: int, H: int) -> None:
     for i, ln in enumerate(lines):
         h, w = ln.base.shape[:2]
         ln.left = round(W * style.x - w / 2)
-        ln.top = round(H * (1 - ys[pos[i] % n]) - h / 2)
+        ln.top = round(H * (1 - ys[pos[i] % n]) - (ln.main_h or h) / 2)
         # Ausblenden: wenn die Nachfolgezeile auf demselben Platz (gleiche
         # Strophe) bzw. die neue Strophe vorbereitet wird
         same = i + n < len(lines) and lines[i + n].stanza == ln.stanza

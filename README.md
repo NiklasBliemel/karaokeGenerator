@@ -110,6 +110,7 @@ Hochgeladene Dateien landen als `source.*` im Song-Ordner (der Browser kann auf 
 
    Text von Genius & Co. kann direkt eingefügt werden:
    - Marker in eckigen Klammern (`[Strophe 2]`, `[Refrain]`) werden nicht gesungen. In runden Klammern gilt das nur für typische Abschnittswörter (`(Refrain)`, `(2x)`). Zeilen wie `(Unser Edelweißpiratenlager)` sind Hintergrundgesang und werden mit ausgerichtet.
+   - **Hintergrundgesang** in runden Klammern hinter (oder in) der Zeile, zu der er gesungen wird – z.B. `Wir sind die Moorsoldaten (Moorsoldaten)` – wird bei der Ausrichtung ignoriert und im Video klein, in Klammern und ohne Einfärbung unter der Zeile angezeigt. Zeilen, die ganz in Klammern stehen, werden normal gesungen. Im Editor: Doppelklick auf den Klammertext oder **( ) Hintergrund**.
    - `[Instrumental]`, `[Solo]`, `[Zwischenspiel]`, `[Interlude]` oder `[Break]` sind ein Hinweis für die Ausrichtung: Dort kommt eine längere Pause ohne Gesang. Liegen Wörter in oder über dieser Pause, wird die passende Pause in der Gesangsspur gesucht und der Text dazwischen abschnittsweise neu ausgerichtet.
    - Kyrillische Doppelgänger-Buchstaben (ein Kopierschutz von Genius), unsichtbare Zeichen und Reste wie „…Embed“ werden automatisch bereinigt.
 2. Im Projektordner ausführen (Link bzw. Pfad immer in Anführungszeichen).

@@ -171,21 +171,28 @@ const lineEnd = l => S.words[l.b].end;
 // Änderungen, Verlauf, Speichern
 // --------------------------------------------------------------------------
 function snapshot() {
-  return JSON.stringify({ w: S.words.map(w => [w.text, w.start, w.end, w.line_end, w.stanza]),
+  return JSON.stringify({ w: S.words.map(w => [w.text, w.start, w.end, w.line_end, w.stanza, w.backing || ""]),
                           r: S.ranges.map(r => [r.a, r.b]) });
 }
 function restore(snap) {
   const { w, r } = JSON.parse(snap);
   const same = w.length === S.words.length
     && w.every(([text, , , le, st], i) => S.words[i].text === text && S.words[i].line_end === le && S.words[i].stanza === st);
-  if (same) w.forEach(([text, start, end], i) => Object.assign(S.words[i], { text, start, end }));
-  else S.words = w.map(([text, start, end, line_end, stanza]) => ({ text, start, end, line_end, stanza }));
+  const backChanged = same && w.some(([, , , , , bk], i) => (S.words[i].backing || "") !== bk);
+  if (same) w.forEach(([text, start, end, , , backing], i) => Object.assign(S.words[i], { text, start, end, backing }));
+  else S.words = w.map(([text, start, end, line_end, stanza, backing]) => ({ text, start, end, line_end, stanza, backing }));
   S.ranges = r.map(([a, b]) => ({ a, b }));
-  if (!same) rebuild();
+  if (!same || backChanged) rebuild();
 }
 /* Nach Änderungen an Wörtern/Zeilen: Zeilen, Lyrics und Vorschau neu aufbauen. */
 function rebuild() {
   S.words[S.words.length - 1].line_end = true;
+  // Hintergrundgesang gehört ans Zeilenende (z.B. nach dem Zusammenführen zweier Zeilen)
+  let carry = "";
+  for (const w of S.words) {
+    if (w.backing && !w.line_end) { carry = [carry, w.backing].filter(Boolean).join(" / "); w.backing = ""; }
+    else if (w.line_end && carry) { w.backing = [carry, w.backing].filter(Boolean).join(" / "); carry = ""; }
+  }
   buildLines(); buildLyrics(); buildPreview();
   S.curLine = -1;
   S.sel = clamp(S.sel, 0, S.words.length - 1);
@@ -244,7 +251,8 @@ async function save() {
     else await fetch(api("/words"), {
       method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ words: S.words.map(w => ({ text: w.text, start: w.start, end: w.end,
-                                                         line_end: !!w.line_end, stanza: w.stanza ?? 0 })),
+                                                         line_end: !!w.line_end, stanza: w.stanza ?? 0,
+                                                         backing: w.backing || "" })),
                              instrumental_ranges: S.ranges.map(r => [r.a, r.b]) }),
     }).then(json);
     setStatus("Gespeichert ✓", "muted");
@@ -335,6 +343,12 @@ function buildLyrics() {
       const sp = document.createElement("span"); sp.className = "w"; sp.dataset.i = i; sp.textContent = S.words[i].text;
       div.append(sp, " ");
     }
+    if (S.words[l.b].backing) {
+      const bk = document.createElement("span"); bk.className = "backing"; bk.dataset.backing = li;
+      bk.textContent = `(${S.words[l.b].backing})`;
+      bk.title = "Hintergrundgesang – wird nicht eingefärbt, im Video klein unter der Zeile. Doppelklick = ändern";
+      div.append(bk);
+    }
     stanzaDiv.append(div);
   });
 }
@@ -343,6 +357,7 @@ $("lyrics").addEventListener("click", e => {
   select(+i); Player.seek(Math.max(0, S.words[+i].start - 0.3));
 });
 $("lyrics").addEventListener("dblclick", e => {
+  if (e.target.dataset?.backing !== undefined) { editBacking(+e.target.dataset.backing); return; }
   const i = e.target.dataset?.i; if (i === undefined) return;
   const t = prompt("Wort ändern – mehrere Wörter mit Leerzeichen, leer = Wort löschen:", S.words[+i].text);
   if (t !== null) setWordText(+i, t);
@@ -377,12 +392,25 @@ function deleteWords(a, b) {
   structural(() => {
     const lastWasEnd = S.words[b].line_end;
     // letztes Wort einer Zeile weg → das Wort davor (gleiche Zeile) beendet die Zeile
-    if (lastWasEnd && a > 0 && !S.words[a - 1].line_end) S.words[a - 1].line_end = true;
+    if (lastWasEnd && a > 0 && !S.words[a - 1].line_end) {
+      S.words[a - 1].line_end = true;
+      S.words[a - 1].backing = S.words[b].backing || "";   // Hintergrundgesang bleibt bei der Zeile
+    }
     S.words.splice(a, b - a + 1);
     S.sel = Math.min(a, S.words.length - 1);
   });
 }
 function deleteWord() { deleteWords(S.sel, S.sel); }
+
+/* Hintergrundgesang einer Zeile (steht in den Lyrics in runden Klammern) */
+function editBacking(li) {
+  if (S.pending || !S.lines[li]) return;
+  const w = S.words[S.lines[li].b];
+  const t = prompt("Hintergrundgesang zu dieser Zeile (wird nicht eingefärbt, im Video klein in Klammern " +
+                   "unter der Zeile) – leer = entfernen:", w.backing || "");
+  if (t === null) return;
+  structural(() => { w.backing = t.replace(/[()]/g, "").replace(/\s+/g, " ").trim(); });
+}
 function deleteLine() {
   const l = S.lines[S.lineOf[S.sel]];
   const txt = S.words.slice(l.a, l.b + 1).map(w => w.text).join(" ");
@@ -548,11 +576,21 @@ function buildPreview() {
       sp.style.webkitTextStroke = `0.14em ${accent}`;   // Kontur wie im Video
       spans.push(sp); div.append(sp, " ");
     }
+    const back = S.words[l.b].backing;
+    if (back) {
+      const bk = document.createElement("div"); bk.className = "pv-backing";
+      bk.textContent = `(${back})`; bk.style.color = "#" + (c.text_main || "FFFFFF");
+      bk.style.webkitTextStroke = `0.14em ${accent}`;
+      div.append(bk);
+    }
     div.style.display = "none";
     box.append(div);
     return { div, spans, l };
   });
-  box.dataset.y = JSON.stringify([pos.y1, pos.y2]);
+  // wie im Video: mit Hintergrundgesang rückt die obere Zeile etwas nach oben
+  const fs = parseFloat(getComputedStyle(box).getPropertyValue("--pv-size")) || 30;
+  const lift = S.words.some(w => w.backing) ? (fs * 0.55 * 1.35) / Math.max(100, box.clientHeight || 220) : 0;
+  box.dataset.y = JSON.stringify([pos.y1 + lift, pos.y2]);
   const dots = document.createElement("div"); dots.className = "pv-dots"; dots.id = "pv-dots";
   dots.style.color = "#" + (c.FX1 || "9B62FF"); dots.style.display = "none";
   box.append(dots);
@@ -987,6 +1025,7 @@ $("btn-add-word").onclick = addWord;
 $("btn-add-line").onclick = addLine;
 $("btn-break").onclick = toggleBreak;
 $("btn-stanza").onclick = toggleStanza;
+$("btn-backing").onclick = () => editBacking(S.lineOf[S.sel]);
 
 // Rendern
 $("btn-render").onclick = async () => {

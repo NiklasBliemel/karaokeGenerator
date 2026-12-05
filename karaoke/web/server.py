@@ -157,6 +157,7 @@ class WordIn(BaseModel):
     end: float
     line_end: bool | None = None    # mit Struktur: Wörter dürfen hinzukommen/wegfallen
     stanza: int | None = None
+    backing: str | None = None      # Hintergrundgesang (am letzten Wort einer Zeile)
 
 
 class WordsIn(BaseModel):
@@ -183,7 +184,15 @@ def save_words(name: str, body: WordsIn):
                 raise HTTPException(400, "Leeres Wort")
             start = max(0.0, new.start)
             words.append(Word(text, start, max(start + 0.01, new.end), bool(new.line_end),
-                              int(new.stanza or 0)))
+                              int(new.stanza or 0),
+                              " ".join((new.backing or "").replace("(", "").replace(")", "").split())))
+        # Hintergrundgesang gehört ans Zeilenende: verwaiste ans nächste Zeilenende hängen
+        carry = ""
+        for w in words:
+            if w.backing and not w.line_end:
+                carry, w.backing = " / ".join(filter(None, (carry, w.backing))), ""
+            elif w.line_end and carry:
+                w.backing, carry = " / ".join(filter(None, (carry, w.backing))), ""
         words[-1].line_end = True
         # Strophen fortlaufend nummerieren (0, 1, 2 …)
         ids: dict[int, int] = {}
@@ -199,6 +208,8 @@ def save_words(name: str, body: WordsIn):
                 w.text = text
             w.start = max(0.0, new.start)
             w.end = max(w.start + 0.01, new.end)
+            if new.backing is not None and w.line_end:
+                w.backing = " ".join(new.backing.replace("(", "").replace(")", "").split())
     proj.lyrics = proj.lyrics_from_words()
     if body.instrumental_ranges is not None:
         proj.instrumental_ranges = clean_ranges(body.instrumental_ranges)

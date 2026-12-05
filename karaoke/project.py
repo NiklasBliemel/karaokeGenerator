@@ -33,6 +33,7 @@ class Word:
     end: float
     line_end: bool
     stanza: int = 0     # Nummer der Strophe (durch Leerzeilen getrennt)
+    backing: str = ""   # nur am letzten Wort einer Zeile: Hintergrundgesang dazu
 
 
 @dataclass
@@ -101,7 +102,8 @@ class Project:
             "source": self.source,
             "language": self.language,
             "lyrics": self.lyrics,
-            "words": [{**asdict(w), "start": round(w.start, 3), "end": round(w.end, 3)}
+            "words": [{**{k: v for k, v in asdict(w).items() if k != "backing" or v},
+                       "start": round(w.start, 3), "end": round(w.end, 3)}
                       for w in self.words],
         }
         if self.instrumental_ranges:
@@ -193,7 +195,7 @@ class Project:
             stanza = w.stanza
             cur.append(w.text)
             if w.line_end:
-                out.append(" ".join(cur))
+                out.append(" ".join(cur) + (f" ({w.backing})" if w.backing else ""))
                 cur = []
         if cur:
             out.append(" ".join(cur))

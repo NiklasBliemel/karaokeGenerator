@@ -57,10 +57,33 @@ def parse_lyrics(text: str) -> tuple[list[list[str]], list[int]]:
     return lines, stanzas
 
 
+BACKING_RE = re.compile(r"\(([^()]*)\)")
+
+
+def split_backing(line: str) -> tuple[str, str]:
+    """Hintergrundgesang steht in runden Klammern in der Zeile, zu der er
+    gesungen wird: „Wir sind die Moorsoldaten (Moorsoldaten)“ → Hauptzeile und
+    „Moorsoldaten“. Besteht die ganze Zeile aus Klammern, wird sie normal
+    gesungen (z.B. „(Unser Edelweißpiratenlager)“)."""
+    main = BACKING_RE.sub(" ", line)
+    if not main.strip():
+        return line, ""
+    backing = " / ".join(g.strip() for g in BACKING_RE.findall(line) if g.strip())
+    return " ".join(main.split()), backing
+
+
 def parse_lyrics_ex(text: str) -> tuple[list[list[str]], list[int], set[int]]:
     """Wie parse_lyrics, zusätzlich die Strophen, vor denen ein Marker wie
     [Instrumental] oder [Solo] steht (dort kommt eine längere Gesangspause)."""
-    lines, stanzas, breaks = [], [], set()
+    lines, stanzas, breaks, _ = parse_lyrics_full(text)
+    return lines, stanzas, breaks
+
+
+def parse_lyrics_full(text: str) -> tuple[list[list[str]], list[int], set[int], list[str]]:
+    """Wie parse_lyrics_ex, zusätzlich je Zeile ihr Hintergrundgesang (Text in
+    runden Klammern, sonst ""). Er wird nicht ausgerichtet, sondern im Video
+    klein unter der Zeile angezeigt."""
+    lines, stanzas, breaks, backing = [], [], set(), []
     stanza, new_stanza, brk = 0, False, False
     for raw in clean_lyrics(text.lstrip("\ufeff")).splitlines():
         line = raw.strip()
@@ -74,11 +97,13 @@ def parse_lyrics_ex(text: str) -> tuple[list[list[str]], list[int], set[int]]:
             if brk:
                 breaks.add(stanza)
         brk = False
-        lines.append(line.split())
+        main, back = split_backing(line)
+        lines.append(main.split())
         stanzas.append(stanza)
+        backing.append(back)
     if not lines:
         raise ValueError("Keine Lyrics gefunden")
-    return lines, stanzas, breaks
+    return lines, stanzas, breaks, backing
 
 
 def read_lyrics_text(path: Path) -> str:

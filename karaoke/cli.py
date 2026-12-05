@@ -129,12 +129,15 @@ def align_project(proj: Project, *, tmp: Path, model: str | None = None, device=
     geschaltet – Whisper sucht dort keine Wörter.
     vocals: eigene Tonspur (z.B. ohne Trennung der volle Mix), sonst vocals.wav."""
     from .align import align, fit_to_vocals
-    from .lyrics import parse_lyrics_ex
+    from .lyrics import parse_lyrics_full
     from .media import mute_ranges, resolve_device
 
     if not proj.lyrics.strip():
         raise SystemExit("Projekt enthält keine Lyrics")
-    lines, stanzas, breaks = parse_lyrics_ex(proj.lyrics)
+    lines, stanzas, breaks, backing = parse_lyrics_full(proj.lyrics)
+    if any(backing):
+        print(f"  Hintergrundgesang (in Klammern) in {sum(map(bool, backing))} Zeile(n) – "
+              "wird nicht ausgerichtet, sondern unter der Zeile angezeigt")
     pending = proj.meta.get("alignment") or {}
     model = model if model and model != "auto" else pending.get("model") or "medium"
     language = proj.language or pending.get("language")
@@ -152,6 +155,9 @@ def align_project(proj: Project, *, tmp: Path, model: str | None = None, device=
         rejoined, moved, trimmed = fit_to_vocals(words, vocals)
         print(f"  Korrektur anhand der Gesangsspur: {rejoined} abgerutschte Wörter "
               f"zurückgeholt, {moved} aus Pausen verschoben, {trimmed} Wortenden gekürzt")
+    ends = [w for w in words if w.line_end]
+    for w, back in zip(ends, [b for b, l in zip(backing, lines) if l]):
+        w.backing = back
     proj.words = words
     proj.meta["alignment"] = {"model": model,
                               "separator": "keine" if not separated else proj.meta.get("separator")
