@@ -878,6 +878,9 @@ def _align_job(job: dict, name: str, model: str | None) -> None:
         with _prepare_lock:
             job.update(status="running", message="Wörter ausrichten …")
             proj = _project(name)           # frisch laden: gerade markierte Bereiche
+            if proj.words:                  # Neu ausrichten: bisherige Fassung sichern
+                shutil.copyfile(proj.folder / PROJECT_FILE,
+                                proj.folder / "project.vor-neuausrichtung.json")
             with temp_dir(proj.folder) as tmp:
                 align_project(proj, tmp=tmp, model=model)
         job.update(status="done", progress=1.0, message="Fertig", detail="",

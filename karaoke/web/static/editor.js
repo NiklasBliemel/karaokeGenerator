@@ -141,6 +141,7 @@ async function load() {
   $("loading").hidden = true;
   $("main").hidden = false;
   if (proj.has_video) showDownload();
+  if (proj.align_job) { showRealign(); followAlign({ id: proj.align_job, status: "running", progress: 0 }); }
   resizeCanvas();
   buildLyrics();
   buildPreview();
@@ -230,6 +231,7 @@ function changed() {
 }
 
 async function save() {
+  if (S.aligning) return;                     // die Ausrichtung schreibt gleich neue Wortzeiten
   if (S.saving) { S.saveAgain = true; return; }
   if (!S.dirty) return;
   S.saving = true; S.dirty = false;
@@ -1044,9 +1046,33 @@ $("btn-align").onclick = async () => {
     $("btn-align").disabled = false;
   }
 };
+// Neu ausrichten (Song ist schon ausgerichtet)
+function showRealign() {
+  $("align-box").hidden = false;
+  $("btn-align").hidden = true;
+  $("btn-realign").disabled = true;
+  $("align-title").textContent = "Lyrics werden neu ausgerichtet";
+  $("align-text").textContent = "Die Ausrichtung läuft im Hintergrund (Bereiche „rein instrumental“ werden " +
+    "ignoriert). Danach lädt der Editor die neuen Wortzeiten – Änderungen bis dahin werden nicht gespeichert.";
+}
+$("btn-realign").onclick = async () => {
+  if (!confirm("Lyrics neu ausrichten?\n\nAlle Wortzeiten werden neu bestimmt, Handkorrekturen gehen verloren. " +
+               "Die bisherige Fassung wird als project.vor-neuausrichtung.json im Song-Ordner gesichert.\n\n" +
+               "Bereiche „rein instrumental“ werden dabei ignoriert.")) return;
+  try {
+    await flushSave();
+    const job = await fetch(api("/align"), {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}",
+    }).then(json);
+    showRealign();
+    followAlign(job);
+  } catch (e) { alert("Neu ausrichten nicht möglich: " + e.message); }
+};
+
 async function followAlign(job) {
   $("btn-align").disabled = true;
   $("align-progress").hidden = false;
+  S.aligning = true;
   try {
     while (job.status === "waiting" || job.status === "running") {
       $("align-bar").style.width = (job.progress * 100).toFixed(0) + "%";
@@ -1059,11 +1085,14 @@ async function followAlign(job) {
     if (job.status === "error") throw new Error(job.error);
     $("align-bar").style.width = "100%";
     $("align-msg").textContent = `Fertig – ${job.words} Wörter ausgerichtet. Lade den Editor …`;
-    await flushSave();
+    S.dirty = false; clearTimeout(S.saveTimer);
     setTimeout(() => location.reload(), 600);
   } catch (e) {
+    S.aligning = false;
     $("align-msg").textContent = "Fehler bei der Ausrichtung: " + e.message;
     $("btn-align").disabled = false;
+    $("btn-realign").disabled = false;
+    if (S.dirty) save();
   }
 }
 

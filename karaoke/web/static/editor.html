@@ -20,6 +20,7 @@
     <span id="save-status" class="muted">–</span>
     <button id="btn-undo" title="Rückgängig (Strg/⌘+Z)">↶</button>
     <button id="btn-redo" title="Wiederholen (Strg/⌘+Umschalt+Z)">↷</button>
+    <button id="btn-realign" title="Lyrics neu an die Gesangsspur ausrichten – z.B. nachdem Gesangs-Pakete als rein instrumental markiert wurden. Ersetzt alle Wortzeiten.">Neu ausrichten</button>
     <button id="btn-bg" title="Hintergrund im Video: Standbild oder Video der Quelle">Hintergrund</button>
     <button id="btn-render" class="primary">Video rendern</button>
   </header>
@@ -54,8 +55,8 @@
 
     <section id="align-box" class="align-box card" hidden>
       <div>
-        <strong>Instrumental-Bereiche markieren, dann ausrichten</strong>
-        <p class="muted small">Die Gesangsspur ist getrennt. Klicke in der Wellenform auf Gesangs-Pakete, die
+        <strong id="align-title">Instrumental-Bereiche markieren, dann ausrichten</strong>
+        <p class="muted small" id="align-text">Die Gesangsspur ist getrennt. Klicke in der Wellenform auf Gesangs-Pakete, die
           nicht gesungen werden – z.B. Summen, Begleitstimmen oder Reste der Instrumente. Sie werden blau:
           Die Ausrichtung ignoriert sie, und im Video gehören sie zur Musik. Noch einmal klicken hebt es auf;
           längere Stücke gehen auch mit „＋ Instrumental“. Mit „nur Gesang“ hört man am besten, was drin ist.

@@ -85,5 +85,5 @@ kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4p
 .align-progress { display: flex; align-items: center; gap: 10px; }
 .align-progress .progress { flex: 0 0 240px; }
 body.pending #preview, body.pending .inspector, body.pending #btn-tap, body.pending #warn-info,
-body.pending #btn-next-warn, body.pending #btn-render, body.pending #render-box { display: none !important; }
+body.pending #btn-next-warn, body.pending #btn-render, body.pending #btn-realign, body.pending #render-box { display: none !important; }
 #lyrics.plain { white-space: pre-wrap; color: var(--muted); }
